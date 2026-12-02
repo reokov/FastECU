@@ -1,5 +1,6 @@
 #include "rom_checksum_profile.h"
 #include "mainwindow.h"
+#include <QPushButton>
 #include "appearance.h"
 #include "ui_mainwindow.h"
 #include <QSplashScreen>
@@ -1172,6 +1173,7 @@ int MainWindow::start_ecu_operations(QString cmd_type)
         (cmd_type=="write" && configValues->flash_protocol_write.value(protocolIndex)!="yes")) {
         QMessageBox::warning(this,tr("ECU operation"),tr("This operation is not enabled for the selected protocol."));return 0;
     }
+    ecu_operation_cmd_type = cmd_type;
     if (cmd_type == "test_write" && !flash_protocol_test_write_allowed())
     {
         emit LOG_E("Test write is not supported with flash method '" + configValues->flash_protocol_selected_protocol_name + "'", true, true);
@@ -1620,6 +1622,25 @@ int MainWindow::start_ecu_operations(QString cmd_type)
 
                 //emit LOG_D("Checking definitions, please wait...";
                 auto *readback = ecuCalDef[ecuCalDefIndex];
+                const QByteArray rawReadback = readback->FullRomData;
+                // The read's size against the MCU's flash size: checksum_correction checked it on this save before ("Bad ROM size!"),
+                // and the file of a read is no longer corrected.
+                for (int i = 0; flashdevices[i].name; i++)
+                {
+                    if (configValues->flash_protocol_selected_mcu != flashdevices[i].name)
+                        continue;
+                    uint32_t read_size = rawReadback.size();
+                    if (read_size != flashdevices[i].romsize)
+                    {
+                        QString msg = QString("The ROM read is 0x%1 bytes, %2 has 0x%3. The read may be incomplete; it is saved as read.")
+                                          .arg(read_size, 0, 16).arg(flashdevices[i].name).arg(flashdevices[i].romsize, 0, 16);
+                        emit LOG_W(msg, true, true);
+                        if (configValues->flash_protocol_selected_checksum == "yes")
+                            QMessageBox::warning(this, tr("Read ROM"), msg);
+                    }
+                    break;
+                }
+
                 if (fileActions->open_subaru_rom_file(readback, readback->FileName))
                 {
                     const int index = ecuCalDefIndex;
@@ -1629,7 +1650,7 @@ int MainWindow::start_ecu_operations(QString cmd_type)
                     calibrationTreeWidget->buildCalibrationFilesTree(index, ui->calibrationFilesTreeWidget, readback);
                     select_document(index);
                     refresh_document_views(index, false);
-                    { QScopedValueRollback<bool> allowSave(documentDialogActive, false); save_document(index, true); }
+                    { QScopedValueRollback<bool> allowSave(documentDialogActive, false); save_document(index, true, &rawReadback); }
                 }
                 else
                 {
@@ -1855,7 +1876,7 @@ qint64 MainWindow::document_history(int index, bool redo)
     return journal.changedFirst;
 }
 
-bool MainWindow::save_document(int index, bool saveAs)
+bool MainWindow::save_document(int index, bool saveAs, const QByteArray *rawReadback)
 {
     if (documentDialogActive || index < 0 || index >= ecuCalDefIndex) return false;
     QScopedValueRollback<bool> busy(documentDialogActive, true);
@@ -1877,9 +1898,14 @@ bool MainWindow::save_document(int index, bool saveAs)
     // Resolve checksum from this document, on a copy. Cancel or I/O failure
     // must not change the live document, its path, or its saved baseline.
     FileActions::EcuCalDefStructure output = *cal;
-    if (!fileActions->checksum_document(output))
-        return false;
-    if (output.FullRomData.size() != cal->FullRomData.size())
+    if (rawReadback)
+        output.FullRomData = *rawReadback;
+    else
+    {
+        if (!fileActions->checksum_document(output))
+            return false;
+    }
+    if (!rawReadback && output.FullRomData.size() != cal->FullRomData.size())
     {
         QMessageBox::warning(this, tr("Save ROM"), tr("Checksum output has a different size."));
         return false;
@@ -1889,6 +1915,13 @@ bool MainWindow::save_document(int index, bool saveAs)
     {
         QMessageBox::warning(this, tr("Save ROM"), file.errorString());
         return false;
+    }
+    // A legacy decoder may pad the in-memory image. The raw readback file
+    // must remain byte-exact and must not become that document's saved baseline.
+    if (rawReadback && output.FullRomData != cal->FullRomData)
+    {
+        QMessageBox::warning(this, tr("Read ROM"), tr("Raw readback saved. The normalized editor image remains unsaved."));
+        return true;
     }
     const bool changed = cal->documentHistory.record(output.FullRomData);
     cal->FullRomData = output.FullRomData;
@@ -2485,7 +2518,25 @@ FLASH_CLASS* MainWindow::connect_signals_and_run_module(FLASH_CLASS *object)
     QObject::connect(object, &FLASH_CLASS::LOG_I, syslogger, &SystemLogger::log_messages);
     QObject::connect(object, &FLASH_CLASS::LOG_D, syslogger, &SystemLogger::log_messages);
 
+    // Stop in the operation window (ecu_operations.ui), for a read only: every module's closeEvent sets its kill_process, which its read
+    // loop checks before each page. The close event is sent to the module rather than close() called, so the window and its log stay
+    // open until the read has stopped. Writes have no Stop: a write stopped midway leaves the flash half-written.
+    QPushButton *stop_button = object->template findChild<QPushButton*>("stopButton");
+    if (stop_button)
+    {
+        stop_button->setVisible(ecu_operation_cmd_type == "read");
+        QObject::connect(stop_button, &QPushButton::clicked, object, [object, stop_button]() {
+            stop_button->setEnabled(false);
+            stop_button->setText("Stopping...");
+            emit object->LOG_I("Stopping the read after the current request...", true, true);
+            QCloseEvent close_event;
+            QCoreApplication::sendEvent(object, &close_event);
+        });
+    }
+
     object->run();
+    if (stop_button)
+        stop_button->setVisible(false);
     return object;
 }
 
