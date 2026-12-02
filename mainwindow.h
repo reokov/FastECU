@@ -355,6 +355,7 @@ private:
     // menuactions.c
     void inc_dec_value(QString action);
     void set_value();
+    void set_selected_value(bool absolute);
     void interpolate_value(QString action);
     void copy_value();
     void paste_value();
