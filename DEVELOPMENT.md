@@ -22,18 +22,36 @@ for a separate compatibility change; they have not been silently fixed here.
 
 ## Workflow
 
-1. Fetch upstream and update `master` only by a fast-forward from upstream.
-2. Merge updated `master` into `develop`, resolving any overlaps with our
-   changes and running regression tests. Do not rewrite shared branch history.
-3. Put new work on `develop` or a short-lived feature branch based on it.
-   Commit focused changes with tests. Keep upstream contributions in focused
-   `contrib/*` branches based on the appropriate upstream revision.
-4. Store source, synthetic fixtures, reproducible tests and documentation in
+1. Keep `master` a clean upstream mirror; update it only by fast-forward.
+2. Start each independent change from the current `develop` head in a separate
+   focused branch (`fix/*`, `feature/*`, or `docs/*`). Do not commit or push
+   development changes directly to `develop`.
+3. Commit the implementation, tests and documentation on that branch. Open a
+   pull request with `develop` as its base. Review the diff, resolve conflicts,
+   and record test results and outstanding limitations before merging. Merge
+   into `develop` only through pull requests, not by direct branch updates.
+4. Bring upstream updates into `develop` using a separate `sync/*` branch and
+   pull request, with the same review and regression checks.
+5. Keep upstream contributions in focused `contrib/*` branches based on the
+   appropriate upstream revision. Their upstream pull requests are independent
+   of internal development pull requests. Never merge `develop` into `master`.
+6. Store source, synthetic fixtures, reproducible tests and documentation in
    Git. Do not commit proprietary ROMs, dumps, private XML definitions, local
    configuration, credentials or build output. Build locally from a recorded
    commit; archives are no longer the development source of truth.
 
-For an existing local clone (assuming `origin` points to this fork):
+For a new change in an existing local clone (`origin` is this fork):
+
+```bash
+git fetch origin
+git switch -c fix/example origin/develop
+# Implement, test and commit the focused change.
+git push -u origin fix/example
+# Open a pull request targeting develop (GitHub UI or CLI).
+gh pr create --base develop --head fix/example
+```
+
+To synchronize upstream and propose its updates to the integration branch:
 
 ```bash
 git remote add upstream https://github.com/miikasyvanen/FastECU.git
@@ -44,11 +62,12 @@ git pull --ff-only origin master
 git merge --ff-only upstream/master
 git push origin master
 git fetch origin
-git switch develop
-git pull --ff-only origin develop
-git merge master
+# Use a unique branch name for each upstream synchronization.
+git switch -c sync/upstream-update origin/develop
+git merge origin/master
 # Resolve any conflicts, review and test before pushing.
-git push origin develop
+git push -u origin sync/upstream-update
+gh pr create --base develop --head sync/upstream-update
 ```
 
 If `master` cannot fast-forward, stop and inspect the divergence; do not force
