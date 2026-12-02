@@ -19,9 +19,7 @@
 #include "optionsdialog.h"
 #include "qmainwindow.h"
 #include "searchdialog.h"
-#include <memory>
-#include <QFile>
-#include "rom_inspector.h"
+#include "file_actions.h"
 
 QT_BEGIN_NAMESPACE
 class QAction;
@@ -37,16 +35,16 @@ class HexEdit : public QMainWindow
     Q_OBJECT
 
 public:
-    HexEdit(const QByteArray &data, const QString &fileName, QWidget *parent = nullptr);
+    HexEdit(FileActions::EcuCalDefStructure *ecuCalDef, QWidget *parent = nullptr);
 
 protected:
     void closeEvent(QCloseEvent *event);
     void dragEnterEvent(QDragEnterEvent *event);
     void dropEvent(QDropEvent *event);
-    void changeEvent(QEvent *event) override;
 
 private slots:
     void about();
+    void dataChanged();
     void open();
     void optionsAccepted();
     void findNext();
@@ -62,13 +60,6 @@ private slots:
 
 public:
     void loadFile(const QString &fileName);
-    bool openComparison();
-    void setDocuments(RomDocumentBridge bridge,quint64 initial);
-    void refreshDocuments();
-    void setDefinitionLoader(rom_inspector::Loader loader);
-    void setCalibrationDirectory(const QString &directory);
-    void refreshTablePalette();
-    void saveWindowGeometry();
 
 private:
     void init();
@@ -76,17 +67,16 @@ private:
     void createMenus();
     void createStatusBar();
     void createToolBars();
-    void restoreWindowGeometry();
     void readSettings();
-    void applyPreferences(const HexEditorPreferences &settings);
-    void refreshColors();
-    void updateEditorState();
-    QHexEdit *activeView() const;
+    bool saveFile(const QString &fileName);
+    void setCurrentFile(const QString &fileName);
     QString strippedName(const QString &fullFileName);
+    void writeSettings();
 
-    QString calibrationDirectory;
-    HexEditorPreferences preferences;
-    bool preferencesApplied = false;
+    QString curFile;
+    QFile file;
+    bool isUntitled;
+    bool isModified;
 
     QMenu *fileMenu;
     QMenu *editMenu;
@@ -99,7 +89,6 @@ private:
     QAction *saveAct;
     QAction *saveAsAct;
     QAction *saveReadable;
-    QAction *saveDifferencesAct;
     QAction *closeAct;
     QAction *exitAct;
 
@@ -114,8 +103,6 @@ private:
     QAction *findNextAct;
 
     QHexEdit *hexEdit;
-    RomInspector *inspector = nullptr;
-
     OptionsDialog *optionsDialog;
     SearchDialog *searchDialog;
     QLabel *lbAddress, *lbAddressName;
