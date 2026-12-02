@@ -1,6 +1,5 @@
 #include <QCommandLineParser>
 #include "mainwindow.h"
-#include "window_fit.h"
 
 #include <QApplication>
 
@@ -56,8 +55,6 @@ int main(int argc, char *argv[])
     do
     {
         QApplication a(argc, argv);
-        QCoreApplication::setOrganizationName(QStringLiteral("FastECU"));
-        QCoreApplication::setApplicationName(QStringLiteral("FastECU"));
 
         //Parser works only after QApplication initialization
         cmdParser.process(a);
@@ -71,8 +68,6 @@ int main(int argc, char *argv[])
         QRect  screenGeometry = screen->geometry();
         w.move(screenGeometry.center() - w.rect().center());
 
-        WindowFit::wrapCentral(&w);
-        WindowFit::attach(&w);
         w.show();
 
         return_code = a.exec();

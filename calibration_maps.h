@@ -8,11 +8,6 @@
 #include <QMdiSubWindow>
 #include <QComboBox>
 #include <QCheckBox>
-#include <QColor>
-#include <QFont>
-
-class QTableView;
-class QLabel;
 
 #include <file_actions.h>
 #include <verticallabel.h>
@@ -32,16 +27,6 @@ public:
     explicit CalibrationMaps(FileActions::EcuCalDefStructure *ecuCalDef, quint64 romIndex, int mapIndex, QRect mdiAreaSize, QWidget *parent = nullptr);
     ~CalibrationMaps();
     void refreshValues(FileActions::EcuCalDefStructure *ecuCalDef, int mapIndex);
-    void refreshMapPalette(const FileActions::EcuCalDefStructure *definition, int mapIndex);
-    // Embedded lazy inspector model; the existing main-window map editor is unchanged.
-    explicit CalibrationMaps(QWidget *parent);
-    QTableView *inspectorTable() const { return embeddedTable; }
-    QLabel *inspectorTitle() const;
-    void setInspectorLabels(const QString &x, const QString &y, const QString &units);
-    void resizeInspectorCells();
-    void setInspectorFont(const QFont &font);
-    static QString formatValue(double value, const QString &format);
-    static QColor rangeColor(double value, const QString &minimum, const QString &maximum);
 
     int mapCellWidthSelectable = 240;
     int mapCellWidth1D = 96;
@@ -78,7 +63,7 @@ private:
     void setMapTableWidgetSize(int maxWidth, int maxHeight, int sizeX);
     void setMapTableWidgetItems(FileActions::EcuCalDefStructure *ecuCalDef, int mapIndex);
     int getMapValueDecimalCount(QString valueFormat);
-    static QColor mapCellColor(const FileActions::EcuCalDefStructure *definition, double value, int mapIndex);
+    int getMapCellColors(FileActions::EcuCalDefStructure *ecuCalDef, float mapDataValue, int mapIndex);
 
 private slots:
     //void fetchFromEcu();
@@ -95,8 +80,6 @@ signals:
 
 private:
     Ui::CalibrationMaps *ui;
-    QTableView *embeddedTable = nullptr;
-    VerticalLabel *embeddedYAxis = nullptr;
 };
 
 #endif // CALIBRATION_MAPS_H
