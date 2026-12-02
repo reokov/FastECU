@@ -1,0 +1,9 @@
+R13 verification (2026-12-02)
+Baseline: FastECU_PR04-05_HEX_Compare_UI_Test_R12.zip
+Scope: two misleading-indentation warnings, no algorithm changes.
+Original file SHA-256: 9e2f99b7db3eb9fc3574bcb08ce1a9854db38b69e0473bf028f5c9a938528128
+Corrected file SHA-256: 0a868968a629462f65f75abd6c75d66db4c0f46ec0106883157e64f0533173de
+GCC 14.2.0, GNU++17, -O2 -Wall -Wextra -Werror: isolated original functions fail twice with -Werror=misleading-indentation; corrected functions compile without warnings.
+Both isolated objects (original without -Werror, corrected with -Werror) byte-identical: 5c492bbac64af61a3a2ea3bd9d80ba14cd5a072789dcf60a068e95576bfd9836
+Native Qt/MSYS2 full build: NOT_RUN (Qt SDK not installed).
+No hardware operation performed.

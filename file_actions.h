@@ -45,6 +45,9 @@
 #include "modules/checksum/checksum_tcu_mitsu_mh8104_can.h"
 
 #include <kernelmemorymodels.h>
+#include "rom_document_history.h"
+#include "definition_normalized.h"
+#include "user_paths.h"
 
 #ifdef WIN32
     #include <windows.h>
@@ -76,21 +79,18 @@ public:
         QString window_width = "default";
         QString window_height = "default";
         QString toolbar_iconsize = "32";
+        QString theme = "system";
+        QString table_palette = "default";
 
-#if defined Q_OS_UNIX
-        QString app_base_config_directory = QDir::homePath() + "/.config/FastECU/";
-#elif defined Q_OS_WIN32
-        QString app_base_config_directory = QDir::homePath() + "/AppData/Local/FastECU/";
-#endif
+        QString app_base_config_directory = user_paths::defaultRoot();
         QString base_config_directory = app_base_config_directory;
-        QString calibration_files_base_directory = base_config_directory + software_version + "/calibrations/";
-        QString config_files_base_directory = base_config_directory + software_version + "/config/";
-        QString definition_files_base_directory = base_config_directory + software_version + "/definitions/";
-        QString kernel_files_base_directory = base_config_directory + software_version + "/kernels/";
-        QString datalog_files_base_directory = base_config_directory + software_version + "/datalogs/";
-        QString syslog_files_base_directory = base_config_directory + software_version + "/syslogs/";
+        QString calibration_files_base_directory = base_config_directory + "calibrations/";
+        QString config_files_base_directory = base_config_directory + "config/";
+        QString definition_files_base_directory = base_config_directory + "definitions/";
+        QString kernel_files_base_directory = base_config_directory + "kernels/";
+        QString datalog_files_base_directory = base_config_directory + "datalogs/";
+        QString syslog_files_base_directory = base_config_directory + "syslogs/";
 
-        QString version_config_directory;
         QString calibration_files_directory;
         QString config_files_directory;
         QString definition_files_directory;
@@ -98,6 +98,10 @@ public:
         QString datalog_files_directory;
         QString syslog_files_directory;
 
+        QString config_source_file;
+        QString config_moved_from;
+        bool config_initial_setup = false;
+        bool config_write_allowed = true;
         QString config_file = "fastecu.cfg";
         QString menu_file = "menu.cfg";
         QString logger_file = "logger.cfg";
@@ -115,15 +119,19 @@ public:
 
         QStringList ecuflash_def_cal_id;
         QStringList ecuflash_def_cal_id_addr;
+        QStringList ecuflash_def_internal_id;
         QStringList ecuflash_def_ecu_id;
         QStringList ecuflash_def_filename;
         QStringList romraider_def_cal_id;
         QStringList romraider_def_cal_id_addr;
+        QStringList romraider_def_internal_id;
         QStringList romraider_def_ecu_id;
         QStringList romraider_def_filename;
 
         QStringList flash_protocol_id;
         QStringList flash_protocol_alias;
+        // Preserve the legacy alias lookup independently of checksum inspection.
+        QStringList flash_protocol_original_alias;
         QStringList flash_protocol_make;
         QStringList flash_protocol_model;
         QStringList flash_protocol_version;
@@ -327,6 +335,26 @@ public:
         QString FlashMethod;
         QString McuType;
 
+        // The raw XML method/module and the result for the bytes at open time.
+        QString definitionFlashMethod;
+        QString definitionChecksumModule;
+        QString checksumProfileProtocol;
+        QString checksumProfileAlgorithm;
+        QString checksumProfileAtOpen;
+        // Inspector maps come from the same inherited definition as the main editor.
+        // Rich layouts are not inserted into the legacy parallel QStringLists.
+        std::vector<definition_resolver::Table> inspectorTables;
+        qint64 definitionIdentityAddress = -1;
+        QByteArray definitionIdentityBytes;
+        QString inspectorXmlMethod, inspectorXmlModule;
+        int inspectorRejected = 0;
+        QStringList inspectorDiagnostics;
+        quint64 definitionRevision = 0;
+        bool inspectorIdentityValid(const QByteArray &bytes) const {
+            return definitionIdentityAddress >= 0 && !definitionIdentityBytes.isEmpty() &&
+                bytes.mid(definitionIdentityAddress, definitionIdentityBytes.size()) == definitionIdentityBytes;
+        }
+
         QStringList StorageTypeList;
         QStringList EndianList;
         QStringList LogParamList;
@@ -335,6 +363,8 @@ public:
         QStringList MapDefined;
 
         QByteArray FullRomData;
+        quint64 documentId = 0;
+        RomDocumentHistory documentHistory;
         bool OemEcuFile;
         bool SyncedWithEcu;
         bool use_romraider_definition;
@@ -452,6 +482,8 @@ public:
      ***************************************************/
     ConfigValuesStructure *set_base_dirs(ConfigValuesStructure *configValues);
     ConfigValuesStructure *check_config_dirs(ConfigValuesStructure *configValues);
+    bool install_logger_config(ConfigValuesStructure *configValues);
+    void configure_ecuflash_on_first_run(ConfigValuesStructure *configValues);
     bool copy_directory_files(const QString &source_dir, const QString &target_dir, bool cover_file_if_exist);
 
     /****************************
@@ -488,23 +520,21 @@ public:
      * Search and read RomRaider ECU definition from file
      *****************************************************/
     ConfigValuesStructure *create_romraider_def_id_list(ConfigValuesStructure *configValues);
-    EcuCalDefStructure *read_romraider_ecu_base_def(FileActions::EcuCalDefStructure *ecuCalDef);
     EcuCalDefStructure *read_romraider_ecu_def(FileActions::EcuCalDefStructure *ecuCalDef, QString ecuId);
-    EcuCalDefStructure *add_romraider_def_list_item(EcuCalDefStructure *ecuCalDef);
 
     /*****************************************************
      * Search and read RomRaider ECU definition from file
      *****************************************************/
     QString convert_value_format(QString value_format);
     ConfigValuesStructure *create_ecuflash_def_id_list(ConfigValuesStructure *configValues);
-    //EcuCalDefStructure *read_ecuflash_ecu_base_def(FileActions::EcuCalDefStructure *ecuCalDef);
     EcuCalDefStructure *read_ecuflash_ecu_def(FileActions::EcuCalDefStructure *ecuCalDef, QString cal_id);
-    EcuCalDefStructure *parse_ecuflash_def_scalings(EcuCalDefStructure *ecuCalDef);
     EcuCalDefStructure *add_ecuflash_def_list_item(EcuCalDefStructure *ecuCalDef);
 
-    //EcuCalDefStructure *read_ecuflash_ecu_def_test(FileActions::EcuCalDefStructure *ecuCalDef, QString cal_id);
+    void index_definition_file(ConfigValuesStructure *cfg,const QString &path,bool rr);
+    EcuCalDefStructure *read_resolved_ecu_def(EcuCalDefStructure *cal,const QString &id,bool rr);
+    EcuCalDefStructure *identify_definition(EcuCalDefStructure *cal,bool rr);
+    bool load_calibration_definition(EcuCalDefStructure *cal);
 
-    QString parse_hex_ecuid(uint8_t byte);
     EcuCalDefStructure *parse_ecuid_ecuflash_def_files(FileActions::EcuCalDefStructure *ecuCalDef, bool is_ascii);
     EcuCalDefStructure *parse_ecuid_romraider_def_files(FileActions::EcuCalDefStructure *ecuCalDef, bool is_ascii);
 
@@ -522,6 +552,7 @@ public:
      * checksum calculations and value conversions
      **********************************************/
     EcuCalDefStructure *save_subaru_rom_file(FileActions::EcuCalDefStructure *ecuCalDef, QString fileName);
+    void refresh_calibration_values(EcuCalDefStructure *ecuCalDef, qint64 first = 0, qint64 end = -1);
 
     /***************************
      * Read software menu file
@@ -533,7 +564,7 @@ public:
      * Calculate Subaru 32-bit
      * checksums
      **************************/
-    EcuCalDefStructure *checksum_correction(FileActions::EcuCalDefStructure *ecuCalDef);
+    EcuCalDefStructure *checksum_correction(FileActions::EcuCalDefStructure *ecuCalDef, bool abortOnCancel = false);
 
     /*************************************
      * Parse expression strings for used
@@ -555,9 +586,6 @@ public:
      *************************************************/
     static QString parse_dtc_message(uint16_t dtc);
 
-private:
-    QDir copyConfigFromDirectory;
-    QDir copyKernelsFromDirectory;
 
 signals:
     void LOG_E(QString message, bool timestamp, bool linefeed);
@@ -568,4 +596,8 @@ signals:
 
 };
 
+namespace rom_inspector {
+struct Definitions;
+Definitions fromCalibration(const FileActions::EcuCalDefStructure &cal);
+}
 #endif // FILE_ACTIONS_H

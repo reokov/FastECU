@@ -1,0 +1,48 @@
+FastECU R12 - narrow Qt macro build fix
+Release status: TARGETED_REGRESSION_PASS / NATIVE_QT_NOT_RUN
+Base: FastECU_PR04-05_HEX_Compare_UI_Test_R11.zip
+Base SHA-256: 939b56a17cb2e3c4c4540c989c732521ad1957b1e83cd040b1de4bcd79776b9c
+
+ROOT CAUSE AND FIX
+Qt's empty emit macro expands the callback parameter and references in
+ResearchXmlScales::apply (table_inspector_export.h:120,128,131).
+Before: reproduced with GCC 14.2.0, GNU++17, -Demit=, -Wall -Wextra -Werror.
+Observed expected primary-expression before ')' and unused-value errors.
+After: rename only that callback parameter and its two uses to writeScale.
+No #undef emit, no QT_NO_KEYWORDS, no application build flag changes.
+Existing standalone export regression now defines emit before the header
+(unless defined already), so the failure is covered without Qt installed.
+
+ACTUALLY EXECUTED
+GCC 14.2.0; libxml2 2.9.14. Both C++11 and GNU++17 with -O2 -Wall -Wextra -Werror:
+  tests/table_inspector_export_test.cpp: PASS 1222 checks per build.
+  The test includes Qt's empty emit macro before the production header.
+GNU++17 actual ROM runs using production C++ export core + libxml2 adapter:
+  A8DH200O: PASS 12919 checks; 648 candidates, 645 table, 3 researchcandidate.
+  LF9F000R: PASS 37124 checks; 2056 candidates, 2054 table, 2 researchcandidate.
+  Both exported XML files byte-identical to retained R11 baseline (cmp PASS).
+Additional C++ regression suites with -Demit= -Dsignals=public -Dslots=:
+  definition_resolver_test: 139 checks PASS.
+  descriptor_targets_test: 53 checks PASS.
+  rom_inspector_core_test: 391 scenarios PASS.
+  romraider_layout_test: 230475 assertions PASS.
+Additional Python regressions:
+  test_table_search_session.py: 34 scenarios PASS; static lifecycle checks PASS.
+  test_hex_research_display.py: 2863605 assertions PASS; static wiring PASS.
+  test_table_edit_guard.py: 102 checks PASS (C++ doubles).
+
+REPRODUCTION
+From the source root, with GCC and libxml2 development headers:
+  g++ -std=gnu++17 -O2 -Wall -Wextra -Werror -I. $(pkg-config --cflags libxml-2.0) tests/table_inspector_export_test.cpp $(pkg-config --libs libxml-2.0) -o export_test
+  ./export_test
+
+LIMITATIONS
+Native Qt/Windows/MSYS2 full build and UI NOT_RUN: Qt SDK unavailable.
+The macro simulation is not an end-to-end Qt build. Real-ROM exports were
+validated via independent libxml2 adapter, not native Qt writer. No ECU operations.
+No search, scaling, XML serialization, session behavior or protocol changes.
+Prior R11 full suite was not rerun in its entirety; only tests listed above.
+
+PACKAGE CONTENTS
+405 R11 files retained; 402 byte-identical; 3 modified; 1 new report.
+Modified: README_PR04_05_UI_TEST.md, hexedit/table_inspector_export.h, tests/table_inspector_export_test.cpp

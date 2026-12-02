@@ -1,0 +1,252 @@
+FastECU R9 verification
+Scope: R8 + SH7254R descriptor-cluster search + in-memory Table Inspector session
+Base R8 SHA256: efe29d0ef83d89608d388f841bdcfa5253a820215d95a576983993ba1d64350d
+Java reference SHA256: 420dc38c2b986699aa431b323e8593101408a23063512f49fa403cd9fd90b7cd
+33/33 autonomous suites PASS (30 Python-driven, 3 standalone C++).
+Native Qt compilation, real widget interaction, real ROM validation: NOT_RUN (Qt SDK and LF9F000R test image unavailable).
+No ECU communication or write tests performed.
+Session design: one retained dialog per HEX Editor; source-side byte revisions protect snapshots; invalidation on source reload/close/edit.
+New search commits only after settings accepted and validated. Editor close clears session; cancel does not.
+Descriptor search: four layouts, parameterized scan bounds/floor; Java equivalence only for tested fixtures. No inferred map purpose or storage.
+
+Unchanged R8 files: 384/393
+Modified:
+README_PR04_05_UI_TEST.md
+hexedit/hexedit.cpp
+hexedit/rom_inspector.cpp
+hexedit/rom_inspector.h
+hexedit/rom_inspector_core.h
+tests/hex_editor_test.cpp
+tests/test_hex_window_geometry.py
+tests/test_rom_close.py
+tests/test_single_rom_tools.py
+Added:
+tests/reference/SH7254RDescriptorClusters.java
+tests/test_descriptor_clusters.py
+tests/test_table_search_session.py
+R9_VERIFICATION.txt
+
+Test output:
+
+definition_resolver_test:
+Synthetic checks: 138 PASS
+Total checks: 139 PASS
+
+rom_inspector_core_test:
+PASS: 391 core scenarios (bounded scan, address index, definition priority, decoding, strict metadata, signed difference)
+
+romraider_layout_test:
+PASS: 512 reference traversal scenarios + focused masked/switch tests; 230475 assertions
+
+test_adapter_selection:
+PASS: 13 isolated selection cases
+PASS: startup, refresh, explicit activation and invalid-index wiring (static); native Qt NOT_RUN
+
+test_appearance:
+PASS palette bounds, defaults, preference roundtrip, color reset and save failure (C++ doubles)
+PASS configuration and source wiring; native Qt appearance/preview NOT RUN
+
+test_checked_serial_facade:
+Facade owns one checked acquisition PASS
+Facade forwards driver failure PASS
+Active interface is not opened again PASS
+Remote ownership not inferred PASS
+No I/O on closed interface PASS
+Reentrant checked operations denied during acquisition PASS
+Reentrant release denied during receive PASS
+Release can stop a formerly busy logger PASS
+Checked I/O failure and release failure are propagated PASS
+9/9 checked facade scenarios PASS
+
+test_compare_modes:
+PASS 2407 comparison-mode checks (production scans, jumps, axis verdict; C++ doubles)
+Native Qt integration NOT_RUN
+
+test_compare_ui:
+PASS: 48 Compare entry combinations, 12 description cases and footer wiring (production logic with doubles)
+
+test_cross_definition_scaling:
+Synthetic normalization/common scaling checks: 19 PASS
+Total cross-definition checks: 20 PASS
+Native Qt/F11 integration NOT_RUN
+
+test_descriptor_clusters:
+PASS: 36 differential fixtures, 1087 descriptor rows match the original Java algorithm (normalized curves); source SHA-256=420dc38c2b986699aa431b323e8593101408a23063512f49fa403cd9fd90b7cd
+
+test_difference_export:
+PASS: exact byte values, both tails, stale/read/write/mapping failures, WRX02 offsets, 1000 randomized pairs and bounded multi-block export
+PASS: menu, complete-scan guard, atomic write, ROM path protection, report sections (static)
+
+test_hex_editor:
+PASS 71 viewport, resize, scroll, failed read and exact streamed write scenarios (C++ doubles)
+PASS source wiring; real Qt rendering and Windows execution NOT RUN
+
+test_hex_research_display:
+PASS 2863605 research/display/range assertions (1000 random image pairs, 400 search fixtures, multi-page and preview checks)
+PASS: source wiring for four columns, pagination, purple marker, XML save and numeric view; native Qt NOT_RUN
+
+test_hex_shortcuts:
+PASS clipboard validation, byte-address undo/redo, empty history, no-op overwrite, grouped replacement and merged edits (C++ doubles)
+PASS source wiring; Qt keyboard dispatch and painting NOT RUN
+
+test_hex_window_geometry:
+PASS 28 window persistence/close scenarios (production methods, Qt doubles)
+Native Qt geometry serialization and rendering NOT_RUN
+
+test_hitachi_checksum_profiles:
+PASS: 177 core profile, metadata, bounds, marker, alias and checksum assertions
+PASS: 206 assertions of production adapter using Qt doubles
+PASS: 384 total C++ assertions
+
+test_j2534_bridge_offline:
+33 offline bridge/PE/IPC assertions PASS (WinAPI doubles; not Windows ABI validation)
+
+test_j2534_mxe_layout:
+7/7 mocked MXE build/packaging scenarios PASS
+
+test_j2534_responsive_read:
+normal	100 ms	2 calls	12 event pumps
+silence	2000 ms	40 calls	240 event pumps
+60 s silence	60000 ms	1200 calls	7200 event pumps
+late final without pending	59900 ms	1198 calls	7188 event pumps
+status frames at long deadline	60000 ms	1201 calls	7201 event pumps
+status frames then final	1900 ms	38 calls	228 event pumps
+status frames cannot restart timeout	2000 ms	40 calls	240 event pumps
+start only	2000 ms	40 calls	240 event pumps
+echo discarded	100 ms	2 calls	12 event pumps
+boundary	2000 ms	40 calls	240 event pumps
+fatal driver error	50 ms	1 calls	6 event pumps
+invalid count	50 ms	1 calls	6 event pumps
+invalid size	50 ms	1 calls	6 event pumps
+immediate empty throttled	25 ms	25 calls	25 event pumps
+zero timeout	0 ms	1 calls	1 event pumps
+stalled helper (watchdog, paint events)	15000 ms	1 calls	1501 event pumps
+non-opted-in path unchanged	5400 ms	3 calls	0 event pumps
+18/18 driver replay scenarios PASS
+
+test_rom_close:
+PASS 150 ROM close/cancel/detach/visibility and state-reset scenarios (production methods, C++ widget doubles)
+Native Qt layout, focus and rendering: NOT_RUN (see tests/hex_editor_test.pro)
+
+test_rom_document_history:
+PASS 11377 journal assertions (including 2000 randomized operations) (C++ QByteArray double)
+
+test_rom_structure_dirty:
+PASS 2025 structure-navigation, exact dirty-map/folder and randomized geometry checks (production methods, doubles)
+Native Qt tree, window, scroll and paint NOT_RUN
+
+test_rom_workspace:
+PASS 55 production workspace assertions (Qt/I/O doubles)
+
+test_single_rom_tools:
+PASS candidate selection, toggle, double activation, manual parameters, invalid/stale/closed scenarios on both ROM sides and both search modes (production callbacks)
+PASS: legacy actions, compact interactive columns, horizontal preview and modeless dialog wiring (static); native Qt NOT_RUN
+
+test_table_edit_guard:
+PASS 102 table commit, passive/moved cursor, refresh and rejection checks (production methods, C++ doubles)
+Native Qt delegate/keyboard and geometry NOT_RUN
+
+test_table_search_session:
+PASS 26 session lifecycle/choice scenarios (production methods, Qt doubles, both ROM sides)
+PASS: lifecycle hooks, editor close ordering, and retained dialog ownership (static); native widget tests NOT_RUN
+
+test_terminal:
+all byte values and arbitrary manual services PASS
+HEX syntax and length only PASS
+arbitrary service sends exact bytes PASS
+variable length SecurityAccess response warning, no format restriction PASS
+negative other subfunction does not warn PASS
+successful SecurityAccess with arbitrary response length PASS
+Pending then success is not rejection PASS
+Pending then refusal warns once PASS
+any service renews ten seconds PASS
+pending timeout ten seconds PASS
+wrong service, ID and malformed NRC do not renew PASS
+initial timeout ten seconds PASS
+late initial positive response before ten seconds PASS
+initial positive response after deadline is not accepted PASS
+late initial Pending starts full ten-second interval PASS
+no warning on ambiguous send failure PASS
+no warning on transport failure PASS
+cancelled pending no retry PASS
+known response decoded in same full log line PASS
+extended CAN identifiers, actual full log PASS
+unmatched PID not accepted PASS
+raw response opt-out for nonstandard protocols PASS
+correlation opt-out still recognizes Pending and refusal PASS
+raw CAN single-frame pending and final PASS
+raw CAN no automatic flow control PASS
+SSM addressed framing and matching PASS
+raw KWP addressed framing PASS
+timeout warns on later manual request, no unsolicited repeat PASS
+split and concatenated K-Line frames PASS
+wrong K-Line address cannot complete exchange PASS
+30/30 Terminal exchange/protocol scenarios PASS
+PASS static: 31 suggestions without SecurityAccess; form, modal ownership, batch/Enter guards, Read ROM button removal
+PASS static: default Word wrap, toggle wiring and unchanged plain-text log export
+
+test_terminal_acquisition:
+No adapter selected PASS
+Existing local session not reset PASS
+DLL path validation PASS
+Driver load failure PASS
+Device busy, no close, no fallback, no exchange PASS
+Device absent, no foreign handle cleanup PASS
+Channel busy releases only acquired device PASS
+Timing failure cleans acquired handles PASS
+Filter failure cleans acquired handles PASS
+Exactly one acquisition, success and release PASS
+Release failure prevents reopening PASS
+Partial acquisition close failure latches PASS
+Legacy successful handover PASS
+Raw CAN requires registered J2534 PASS
+Plain serial busy has no J2534 fallback PASS
+Plain serial timeout is not a reset PASS
+K-Line connection uses KWP settings PASS
+Send checks count and driver status PASS
+Receive timeout and service frame do not repeat call PASS
+Receive exact payload and reject malformed count/size/status PASS
+Release an idle interface PASS
+21/21 checked acquisition/release/driver scenarios PASS
+
+test_terminal_handover:
+Logger stops before release and terminal, no restart PASS
+Idle adapter released without sending logger stop PASS
+Invalid port keeps existing logger PASS
+Remote ownership unavailable: no reset or stop PASS
+Active programming prevents terminal handover PASS
+Active interface call prevents terminal handover PASS
+Failed release stops logger but never opens terminal PASS
+Select failure never opens terminal PASS
+Request during read waits for return and prevents new work PASS
+Request during send waits for return PASS
+K-Line short read during handover never indexes missing header PASS
+K-Line timeout without handover is bounded PASS
+12/12 logger handover scenarios PASS
+
+test_terminal_listen:
+continuous idle polling does not change any controls PASS
+received frames logged without UI state changes PASS
+stop between reads and restart PASS
+stop during responsive read completes safely PASS
+close during responsive read deferred until read returns PASS
+receive failure closes transport and stops polling PASS
+reentrant timer callback cannot start another receive PASS
+K-Line uses the same bounded polling interval PASS
+disconnect after stopping remains available PASS
+close between reads cancels scheduled poll PASS
+10/10 Listen state scenarios PASS
+
+test_unified_compare:
+PASS: real SHA-256, SH7059 valid/invalid/unknown checksum, read-only input, unequal sizes, 2000 randomized comparisons, 16 MiB count
+PASS: shared menu route, stable menu ID, old dialog removal, read-only and bounded information tab, refresh wiring (static)
+
+test_user_paths:
+PASS: 20/21 referenced kernel filenames are embedded; unavailable source: ['ssmk_hc16.bin']
+PASS 75 profile/path assertions (Qt/filesystem doubles)
+PASS 86 profile/path assertions (Qt/filesystem doubles)
+PASS: config validation, atomic-save, path-edit, resource and logger migration wiring (static)
+
+test_window_fit:
+PASS 10000 randomized geometry cases + focused monitor/decoration checks
+Native Qt multi-monitor validation NOT_RUN

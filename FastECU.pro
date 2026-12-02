@@ -18,9 +18,15 @@ DEFINES += QT_DEPRECATED_WARNINGS #QT_SSL
 
 #Windows common
 win32 {
-    SOURCES += serial_port/J2534_win.cpp
+    SOURCES += serial_port/J2534_win.cpp \
+               serial_port/j2534_bridge/j2534_bridge_client.cpp \
+               serial_port/j2534_bridge/j2534_bridge_protocol.cpp \
+               serial_port/j2534_bridge/pe_bitness.cpp
     HEADERS += serial_port/J2534_win.h \
-               serial_port/J2534_tactrix_win.h
+               serial_port/J2534_tactrix_win.h \
+               serial_port/j2534_bridge/j2534_bridge_client.h \
+               serial_port/j2534_bridge/j2534_bridge_protocol.h \
+               serial_port/j2534_bridge/pe_bitness.h
 }
 
 #Windows x32 specific
@@ -103,10 +109,13 @@ SOURCES += \
     definition_file_convert.cpp \
     dtc_operations.cpp \
     file_actions.cpp \
+    definition_loader.cpp \
     file_defs_ecuflash.cpp \
     file_defs_romraider.cpp \
     get_key_operations_subaru.cpp \
     hexedit/hexedit.cpp \
+    hexedit/rom_inspector.cpp \
+    hexedit/rom_inspector_defs.cpp \
     hexedit/optionsdialog.cpp \
     hexedit/qhexedit/chunks.cpp \
     hexedit/qhexedit/commands.cpp \
@@ -178,16 +187,34 @@ SOURCES += \
     verticallabel.cpp
 
 HEADERS += \
+    appearance.h \
+    user_paths.h \
+    window_geometry_core.h \
+    window_fit.h \
     calibration_maps.h \
     calibration_treewidget.h \
     cipher.h \
     dataterminal.h \
+    serial_port/terminal_protocol.h \
+    serial_port/terminal_reply.h \
+    serial_port/terminal_wait.h \
     definition_file_convert.h \
+    definition_resolver.h \
+    definition_normalized.h \
     dtc_operations.h \
     error_codes.h \
     file_actions.h \
+    rom_checksum_profile.h \
     get_key_operations_subaru.h \
     hexedit/hexedit.h \
+    hexedit/rom_inspector.h \
+    hexedit/rom_inspector_defs.h \
+    hexedit/rom_inspector_core.h \
+    hexedit/table_inspector_export.h \
+    hexedit/hex_colors.h \
+    hexedit/rom_definition_signature.h \
+    rom_compare.h \
+    wrx02_layout.h \
     hexedit/optionsdialog.h \
     hexedit/qhexedit/chunks.h \
     hexedit/qhexedit/commands.h \
@@ -197,6 +224,7 @@ HEADERS += \
     kernelmemorymodels.h \
     logbox.h \
     mainwindow.h \
+    rom_document_history.h \
     modules/bdm/flash_ecu_subaru_denso_mc68hc16y5_02_bdm.h \
     modules/biu/biu_operations_subaru.h \
     modules/biu/biu_ops_subaru_data.h \
@@ -315,6 +343,8 @@ DISTFILES += \
     deployment/build_flatpak.sh \
     deployment/build_linux_appimage.sh \
     deployment/build_windows.sh \
+    serial_port/j2534_bridge/host_main.cpp \
+    serial_port/j2534_bridge/README.md \
     deployment/flatpak/fi.fastecu.FastECU.yml \
     deployment/flatpak/resources/fi.fastecu.FastECU.desktop \
     deployment/flatpak/resources/fi.fastecu.FastECU.ico \
