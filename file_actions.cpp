@@ -2082,6 +2082,7 @@ static void inspect_hitachi_checksum_profile(FileActions::EcuCalDefStructure &ca
 FileActions::EcuCalDefStructure *FileActions::open_subaru_rom_file(FileActions::EcuCalDefStructure *ecuCalDef, QString filename)
 {
     ConfigValuesStructure *configValues = &ConfigValuesStruct;
+    const bool readback = !ecuCalDef->FullRomData.isEmpty();
 
     QString file_name_str;
     QString selected_id;
@@ -2176,16 +2177,16 @@ FileActions::EcuCalDefStructure *FileActions::open_subaru_rom_file(FileActions::
 
     if (!ecuCalDef->use_romraider_definition && !ecuCalDef->use_ecuflash_definition)
     {
-        QDialog *definitionDialog = new QDialog(this);
-        QVBoxLayout *vBoxLayout = new QVBoxLayout(definitionDialog);
+        QDialog definitionDialog(this);
+        QVBoxLayout *vBoxLayout = new QVBoxLayout(&definitionDialog);
         QLabel *label = new QLabel("Unable to find definition for selected ROM file!\n\nSelect option:");
         QRadioButton *createNewRadioButton = new QRadioButton("Create new definition file template");
         QRadioButton *useExistingRadioButton = new QRadioButton("Use existing definition file as base");
         QRadioButton *continueWithoutRadioButton = new QRadioButton("Continue without definition file");
 
         QDialogButtonBox *buttonBox = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
-        connect(buttonBox, &QDialogButtonBox::accepted, definitionDialog, &QDialog::accept);
-        connect(buttonBox, &QDialogButtonBox::rejected, definitionDialog, &QDialog::reject);
+        connect(buttonBox, &QDialogButtonBox::accepted, &definitionDialog, &QDialog::accept);
+        connect(buttonBox, &QDialogButtonBox::rejected, &definitionDialog, &QDialog::reject);
 
         vBoxLayout->addWidget(label);
         vBoxLayout->addWidget(createNewRadioButton);
@@ -2196,19 +2197,20 @@ FileActions::EcuCalDefStructure *FileActions::open_subaru_rom_file(FileActions::
         //useExistingRadioButton->setChecked(true);
         continueWithoutRadioButton->setChecked(true);
 
-        int result = definitionDialog->exec();
-        if(result == QDialog::Accepted)
-        {
-            if(createNewRadioButton->isChecked()){
-                emit LOG_D(createNewRadioButton->text(), true, true);
-                create_new_definition_for_rom(ecuCalDef);
-            }
-            else if(useExistingRadioButton->isChecked()){
-                emit LOG_D(useExistingRadioButton->text(), true, true);
-                use_existing_definition_for_rom(ecuCalDef);
-            }
+        const bool accepted = definitionDialog.exec() == QDialog::Accepted;
+        // A cancelled disk-file open must not register a ROM. Preserve the
+        // existing in-memory readback path, including if its backup failed.
+        if (!accepted && !readback)
+            return nullptr;
+        if(accepted && createNewRadioButton->isChecked()){
+            emit LOG_D(createNewRadioButton->text(), true, true);
+            create_new_definition_for_rom(ecuCalDef);
         }
-        if(continueWithoutRadioButton->isChecked() || result == QDialog::Rejected)
+        else if(accepted && useExistingRadioButton->isChecked()){
+            emit LOG_D(useExistingRadioButton->text(), true, true);
+            use_existing_definition_for_rom(ecuCalDef);
+        }
+        else if(!accepted || continueWithoutRadioButton->isChecked())
         {
             emit LOG_D(continueWithoutRadioButton->text(), true, true);
 

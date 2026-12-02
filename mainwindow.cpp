@@ -4,6 +4,7 @@
 #include <QSplashScreen>
 #include <QCloseEvent>
 #include <QKeySequence>
+#include <QItemSelectionModel>
 #include <QSaveFile>
 #include <QScopedValueRollback>
 #include <QSignalBlocker>
@@ -1788,8 +1789,12 @@ void MainWindow::refresh_document_views(int index, bool bytesChanged)
         }
     if (auto *item = ui->calibrationFilesTreeWidget->topLevelItem(index))
     {
-        item->setText(0, cal->FileName + (cal->documentHistory.modified() ? QStringLiteral(" *") : QString()));
-        item->setToolTip(0, cal->FullFileName);
+        const bool modified = cal->documentHistory.modified();
+        item->setText(0, cal->FileName + (modified ? QStringLiteral(" *") : QString()));
+        QFont font = ui->calibrationFilesTreeWidget->font();
+        font.setBold(modified);
+        item->setFont(0, font);
+        item->setToolTip(0, cal->FullFileName + (modified ? tr("\nUnsaved changes") : QString()));
     }
     if (selected_document() == index)
         CalibrationTreeWidget::refreshModifiedMaps(ui->calibrationDataTreeWidget, cal);
@@ -2029,6 +2034,17 @@ void MainWindow::calibration_data_treewidget_item_selected(QTreeWidgetItem *item
     window->move(0, 0);
     connect(widget, &CalibrationMaps::selectable_combobox_item_changed, this, &MainWindow::selectable_combobox_item_changed);
     connect(widget, &CalibrationMaps::checkbox_state_changed, this, &MainWindow::checkbox_state_changed);
+    if (auto *table = widget->findChild<QTableWidget *>(widget->objectName()))
+        connect(table, &QTableWidget::cellDoubleClicked, this, [this, window, table](int row, int col)
+        {
+            if (documentDialogActive || workspaceClosing || ui->mdiArea->activeSubWindow() != window)
+                return;
+            const auto *cell = table->item(row, col);
+            if (!cell || !(cell->flags() & Qt::ItemIsSelectable) || !(cell->flags() & Qt::ItemIsEnabled))
+                return;
+            table->setCurrentCell(row, col, QItemSelectionModel::ClearAndSelect);
+            set_selected_value(true);
+        });
     connect(window, &QObject::destroyed, this, &MainWindow::close_calibration_map);
 }
 
