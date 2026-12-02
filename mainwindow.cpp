@@ -1,3 +1,4 @@
+#include "rom_checksum_profile.h"
 #include "mainwindow.h"
 #include "appearance.h"
 #include "ui_mainwindow.h"
@@ -174,7 +175,7 @@ MainWindow::MainWindow(QString peerAddress, QString peerPassword, QWidget *paren
     configValues->flash_protocol_selected_description = configValues->flash_protocol_description.at(configValues->flash_protocol_selected_id.toInt());
     //configValues->flash_protocol_selected_flash_transport = configValues->flash_protocol_flash_transport.at(configValues->flash_protocol_selected_id.toInt());
     //configValues->flash_protocol_selected_log_transport = configValues->flash_protocol_log_transport.at(configValues->flash_protocol_selected_id.toInt());
-    //configValues->flash_protocol_selected_log_protocol = configValues->flash_protocol_log_protocol.at(configValues->flash_protocol_selected_id.toInt());
+    configValues->flash_protocol_selected_log_protocol = configValues->flash_protocol_log_protocol.at(configValues->flash_protocol_selected_id.toInt());
 
     emit LOG_D(configValues->flash_protocol_selected_make, true, true);
     emit LOG_D(configValues->flash_protocol_selected_mcu, true, true);
@@ -279,6 +280,8 @@ MainWindow::MainWindow(QString peerAddress, QString peerPassword, QWidget *paren
     connect(ui->mdiArea, SIGNAL(customContextMenuRequested(QPoint)), this, SLOT(change_gauge_values()));
     //connect(ui->action_Preferences, SIGNAL(triggered()), this, SLOT(openPreferences()));
     connect(ui->calibrationFilesTreeWidget, SIGNAL(itemClicked(QTreeWidgetItem *,int)), this, SLOT(calibration_files_treewidget_item_selected(QTreeWidgetItem*)));
+    connect(ui->calibrationFilesTreeWidget, &QTreeWidget::currentItemChanged, this,
+        [this](QTreeWidgetItem *item, QTreeWidgetItem *) { calibration_files_treewidget_item_selected(item); });
     connect(ui->calibrationDataTreeWidget, SIGNAL(itemClicked(QTreeWidgetItem *,int)), this, SLOT(calibration_data_treewidget_item_selected(QTreeWidgetItem*)));
     connect(ui->calibrationDataTreeWidget, SIGNAL(itemExpanded(QTreeWidgetItem*)), this, SLOT(calibration_data_treewidget_item_expanded(QTreeWidgetItem*)));
     connect(ui->calibrationDataTreeWidget, SIGNAL(itemCollapsed(QTreeWidgetItem*)), this, SLOT(calibration_data_treewidget_item_collapsed(QTreeWidgetItem*)));
@@ -741,11 +744,8 @@ QStringList MainWindow::create_log_transports_list()
     log_transport_list->clear();
     for (int i = 0; i < log_transports.length(); i++){
         log_transport_list->addItem(log_transports.at(i));
-        if (configValues->flash_protocol_selected_flash_transport == log_transports.at(i))
-        {
+        if (configValues->flash_protocol_selected_log_transport == log_transports.at(i))
             log_transport_list->setCurrentIndex(i);
-            protocol = "SSM";
-        }
     }
 
     //if (car_model_list->currentText() == "Subaru")
@@ -756,109 +756,132 @@ QStringList MainWindow::create_log_transports_list()
 
 void MainWindow::select_protocol()
 {
-    if (documentDialogActive || workspaceClosing) return;
-    if (terminal_active || terminal_requested) return;
-    //emit LOG_D("Select protocol", true, true);
-    ProtocolSelect protocolSelect(configValues);
-    connect(&protocolSelect, SIGNAL(finished (int)), this, SLOT(select_protocol_finished(int)));
-    protocolSelect.exec();
-
-    //QRect screenGeometry = this->geometry();
-    //protocolSelect.move(screenGeometry.center() - protocolSelect.rect().center());
-    //QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
-
-    emit LOG_D("Selected protocol: " + configValues->flash_protocol_selected_id, true, true);
-    //status_bar_ecu_label->setText(configValues->flash_protocol_selected_description + " ");
-
-}
-
-void MainWindow::select_protocol_finished(int result)
-{
-    if (terminal_active || terminal_requested) return;
-    if(result == QDialog::Accepted)
-    {
-        create_flash_transports_list();
-        create_log_transports_list();
-        fileActions->save_config_file(configValues);
-
-        set_flash_arrow_state();
-    }
-    else
-    {
-        //emit LOG_D("Dialog is rejected";
-    }
-
-    status_bar_ecu_label->setText(configValues->flash_protocol_selected_description + " ");
+    if (documentDialogActive || workspaceClosing || protocol_change_blocked()) return;
+    QScopedValueRollback<bool> busy(documentDialogActive, true);
+    auto options = *configValues;
+    ProtocolSelect dialog(&options);
+    if (dialog.exec() != QDialog::Accepted || protocol_change_blocked()) return;
+    bool valid = false;
+    const int row = options.flash_protocol_selected_id.toInt(&valid);
+    if (valid) apply_protocol_row(row, true);
 }
 
 void MainWindow::select_vehicle()
 {
-    if (documentDialogActive || workspaceClosing) return;
-    if (terminal_active || terminal_requested) return;
-    //emit LOG_D("Select protocol";
-    VehicleSelect vehicleSelect(configValues);
-    connect(&vehicleSelect, SIGNAL(finished (int)), this, SLOT(select_vehicle_finished(int)));
-    vehicleSelect.exec();
-
-    //QRect screenGeometry = this->geometry();
-    //vehicleSelect.move(screenGeometry.center() - vehicleSelect.rect().center());
-    //QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
-
-    emit LOG_D("Selected protocol: " + configValues->flash_protocol_selected_id, true, true);
-    //status_bar_ecu_label->setText(configValues->flash_protocol_selected_description + " ");
-
+    if (documentDialogActive || workspaceClosing || protocol_change_blocked()) return;
+    QScopedValueRollback<bool> busy(documentDialogActive, true);
+    auto options = *configValues;
+    VehicleSelect dialog(&options);
+    if (dialog.exec() != QDialog::Accepted || protocol_change_blocked()) return;
+    bool valid = false;
+    const int row = options.flash_protocol_selected_id.toInt(&valid);
+    if (valid) apply_protocol_row(row, true);
 }
 
-void MainWindow::select_vehicle_finished(int result)
+bool MainWindow::protocol_change_blocked() const
 {
-    if (terminal_active || terminal_requested) return;
-   if(result == QDialog::Accepted)
-   {
-        create_flash_transports_list();
-        create_log_transports_list();
-        fileActions->save_config_file(configValues);
+    return terminal_active || terminal_requested || ecu_operation_active || interface_operation_active ||
+        ecu_connection_active || logging_state || log_send_active || logparams_read_active ||
+        logging_request_active || logger_control_active;
+}
 
-        set_flash_arrow_state();
-   }
-   else
-   {
-       //emit LOG_D("Dialog is rejected";
-   }
+bool MainWindow::document_write_protocol_allowed() const
+{
+    const int index = selected_document();
+    if (index < 0) return false;
+    const auto &cal = *ecuCalDef[index];
+    bool valid = false;
+    const int selected = configValues->flash_protocol_selected_id.toInt(&valid);
+    if (!valid || selected < 0 || selected >= configValues->flash_protocol_protocol_name.size() ||
+        configValues->flash_protocol_protocol_name.value(selected) != configValues->flash_protocol_selected_protocol_name ||
+        configValues->flash_protocol_mcu.value(selected) != configValues->flash_protocol_selected_mcu) return false;
+    const int expected = fileActions->document_protocol_index(cal);
+    if (expected >= 0)
+        return configValues->flash_protocol_protocol_name.value(expected) == configValues->flash_protocol_selected_protocol_name &&
+            configValues->flash_protocol_mcu.value(expected) == configValues->flash_protocol_selected_mcu;
+    // Never use a previous ROM's protocol implicitly for an unknown file.
+    // Explicit manual selection remains available for legacy/raw workflows,
+    // but no unvalidated SH7059/SH7254x image is admitted by this fallback.
+    return manualProtocolDocumentId == cal.documentId &&
+        !rom_checksum_profile::knownMethod(configValues->flash_protocol_selected_protocol_name.toStdString()) &&
+        fileActions->document_manual_protocol_allowed(cal, selected);
+}
 
-   status_bar_ecu_label->setText(configValues->flash_protocol_selected_description + " ");
+void MainWindow::refresh_protocol_status()
+{
+    const int index = selected_document();
+    QString text = configValues->flash_protocol_selected_description;
+    if (index >= 0) {
+        const auto &cal = *ecuCalDef[index];
+        const int expected = fileActions->document_protocol_index(cal);
+        if (expected < 0) {
+            if (document_write_protocol_allowed())
+                text = tr("Manual ROM protocol: %1").arg(text);
+            else
+                text = tr("ROM protocol unresolved; connection: %1").arg(text);
+        } else if (!document_write_protocol_allowed()) {
+            text = tr("ROM expects %1; connection: %2").arg(configValues->flash_protocol_protocol_name.value(expected), text);
+        }
+    }
+    status_bar_ecu_label->setText(text + " ");
+    set_flash_arrow_state();
+}
+
+void MainWindow::refresh_protocol_controls()
+{
+    // Do not emit intermediate transport changes when repopulating the lists.
+    // Apply the chosen logging transport once, after all selection fields agree.
+    {
+        const QSignalBlocker flash(flash_transport_list), log(log_transport_list);
+        flash_transports = create_flash_transports_list();
+        log_transports = create_log_transports_list();
+    }
+    configValues->flash_protocol_selected_flash_transport = flash_transport_list->currentText();
+    log_transport_changed();
+    refresh_protocol_status();
 }
 
 void MainWindow::update_protocol_info(int rom_number)
 {
-    bool info_updated = false;
-
-    emit LOG_D("Update protocol info by selected ROM with FlashMethod: " + ecuCalDef[rom_number]->RomInfo.at(fileActions->FlashMethod), true, true);
-    for (int i = 0; i < configValues->flash_protocol_id.length(); i++)
-    {
-        if (configValues->flash_protocol_protocol_name.at(i) == ecuCalDef[rom_number]->RomInfo.at(fileActions->FlashMethod))
-        {
-            info_updated = true;
-            emit LOG_D("Protocol name for selected ROM found: " + ecuCalDef[rom_number]->RomInfo.at(fileActions->FlashMethod) + " == " + configValues->flash_protocol_protocol_name.at(i), true, true);
-            configValues->flash_protocol_selected_id = configValues->flash_protocol_id.at(i);
-            configValues->flash_protocol_selected_make = configValues->flash_protocol_make.at(i);
-            configValues->flash_protocol_selected_model = configValues->flash_protocol_model.at(i);
-            configValues->flash_protocol_selected_version = configValues->flash_protocol_version.at(i);
-            configValues->flash_protocol_selected_protocol_name = configValues->flash_protocol_protocol_name.at(i);
-            configValues->flash_protocol_selected_description = configValues->flash_protocol_description.at(i);
-            configValues->flash_protocol_selected_log_protocol = configValues->flash_protocol_log_protocol.at(i);
-            configValues->flash_protocol_selected_mcu = configValues->flash_protocol_mcu.at(i);
-            configValues->flash_protocol_selected_checksum = configValues->flash_protocol_checksum.at(i);
-        }
+    if (rom_number < 0 || rom_number >= ecuCalDefIndex) return;
+    const auto &cal = *ecuCalDef[rom_number];
+    if (manualProtocolDocumentId != cal.documentId) manualProtocolDocumentId = 0;
+    const int row = fileActions->document_protocol_index(cal);
+    // Selecting a document is not a request to interrupt a live ECU operation
+    // or logger. Keep the existing connection; write admission checks the
+    // actual document again, even if the UI is re-entered during an operation.
+    if (row < 0 || protocol_change_blocked() || manualProtocolDocumentId == cal.documentId ||
+        (configValues->flash_protocol_id.at(row) == configValues->flash_protocol_selected_id &&
+         configValues->flash_protocol_protocol_name.at(row) == configValues->flash_protocol_selected_protocol_name &&
+         configValues->flash_protocol_mcu.at(row) == configValues->flash_protocol_selected_mcu)) {
+        refresh_protocol_status();
+        return;
     }
-    if (info_updated)
-        emit LOG_D("Protocol info for selected ROM updated", true, true);
-    else
-        emit LOG_D("Could not find protocol for selected ROM!", true, true);
-    status_bar_ecu_label->setText(configValues->flash_protocol_selected_description + " ");
+    apply_protocol_row(row, false);
+}
+
+void MainWindow::apply_protocol_row(int row, bool manual)
+{
+    if (row < 0 || row >= configValues->flash_protocol_id.size() || protocol_change_blocked()) return;
+    if (manual) {
+        const int index = selected_document();
+        manualProtocolDocumentId = index >= 0 ? ecuCalDef[index]->documentId : 0;
+    }
+    configValues->flash_protocol_selected_id = configValues->flash_protocol_id.at(row);
+    configValues->flash_protocol_selected_make = configValues->flash_protocol_make.at(row);
+    configValues->flash_protocol_selected_model = configValues->flash_protocol_model.at(row);
+    configValues->flash_protocol_selected_version = configValues->flash_protocol_version.at(row);
+    configValues->flash_protocol_selected_protocol_name = configValues->flash_protocol_protocol_name.at(row);
+    configValues->flash_protocol_selected_description = configValues->flash_protocol_description.at(row);
+    configValues->flash_protocol_selected_log_protocol = configValues->flash_protocol_log_protocol.at(row);
+    configValues->flash_protocol_selected_mcu = configValues->flash_protocol_mcu.at(row);
+    configValues->flash_protocol_selected_checksum = configValues->flash_protocol_checksum.at(row);
+    refresh_protocol_controls();
 }
 
 void MainWindow::set_flash_arrow_state()
 {
+    const bool writeAllowed = document_write_protocol_allowed();
     QList<QMenu*> menus = ui->menubar->findChildren<QMenu*>();
     foreach (QMenu *menu, menus) {
         foreach (QAction *action, menu->actions()) {
@@ -876,11 +899,11 @@ void MainWindow::set_flash_arrow_state()
                 }
                 if (action->objectName() == "test_write_rom_to_ecu")
                 {
-                    action->setEnabled(flash_protocol_test_write_allowed());
+                    action->setEnabled(writeAllowed && flash_protocol_test_write_allowed());
                 }
                 if (action->objectName() == "write_rom_to_ecu")
                 {
-                    if (configValues->flash_protocol_write.at(configValues->flash_protocol_selected_id.toInt()) == "yes")
+                    if (writeAllowed && configValues->flash_protocol_write.at(configValues->flash_protocol_selected_id.toInt()) == "yes")
                         action->setEnabled(true);
                     else
                         action->setEnabled(false);
@@ -1138,6 +1161,11 @@ int MainWindow::start_ecu_operations(QString cmd_type)
     if (serial->responsive_j2534_wait_enabled())
         return 0;
     if (terminal_active || terminal_requested || ecu_operation_active || interface_operation_active) return 0;
+    if (documentDialogActive || workspaceClosing) return 0;
+    if ((cmd_type == "write" || cmd_type == "test_write") && !document_write_protocol_allowed()) {
+        QMessageBox::warning(this, tr("ECU operation"), tr("The selected protocol is not bound to this ROM. Select the matching ROM or protocol before writing."));
+        return 0;
+    }
     QScopedValueRollback<bool> operating(ecu_operation_active, true);
     const int protocolIndex=configValues->flash_protocol_selected_id.toInt();
     if ((cmd_type=="read" && configValues->flash_protocol_read.value(protocolIndex)!="yes") ||
@@ -1249,11 +1277,6 @@ int MainWindow::start_ecu_operations(QString cmd_type)
                     return 0;
                 }
             }
-            if (ecuCalDef[rom_number]->RomInfo.at(fileActions->FlashMethod) == "")
-            {
-                ecuCalDef[rom_number]->RomInfo.replace(fileActions->FlashMethod, configValues->flash_protocol_selected_protocol_name);
-                update_protocol_info(rom_number);
-            }
             ecuCalDef[rom_number]->FlashMethod = configValues->flash_protocol_selected_protocol_name;
             ecuCalDef[rom_number]->Kernel = selectedKernel; //check_kernel(ecuCalDef[rom_number]->RomInfo.at(fileActions->FlashMethod));
             ecuCalDef[rom_number]->KernelStartAddr = configValues->flash_protocol_kernel_addr.at(configValues->flash_protocol_selected_id.toInt());
@@ -1294,7 +1317,6 @@ int MainWindow::start_ecu_operations(QString cmd_type)
                 ecuCalDef[rom_number]->RomInfo.append(" ");
             }
             ecuCalDef[rom_number]->RomInfo.replace(fileActions->FlashMethod, configValues->flash_protocol_selected_protocol_name);
-            update_protocol_info(rom_number);
             ecuCalDef[rom_number]->FlashMethod = configValues->flash_protocol_selected_protocol_name;
             ecuCalDef[rom_number]->Kernel = selectedKernel; //check_kernel(ecuCalDef[rom_number]->RomInfo.at(fileActions->FlashMethod));
             ecuCalDef[rom_number]->KernelStartAddr = configValues->flash_protocol_kernel_addr.at(configValues->flash_protocol_selected_id.toInt());
@@ -1639,6 +1661,10 @@ int MainWindow::start_ecu_operations(QString cmd_type)
     serial->set_serial_port_baudrate("4800");
     emit log_transport_list->currentIndexChanged(log_transport_list->currentIndex());
     serial->change_port_speed("4800");
+    ecu_operation_active = false;
+    const int activeDocument = selected_document();
+    if (activeDocument >= 0) update_protocol_info(activeDocument);
+    else refresh_protocol_status();
 
     return 0;
 }
@@ -1774,7 +1800,10 @@ void MainWindow::refresh_document_views(int index, bool bytesChanged)
     if (index < 0 || index >= ecuCalDefIndex) return;
     auto *cal = ecuCalDef[index];
     if (bytesChanged)
+    {
         fileActions->refresh_calibration_values(cal, cal->documentHistory.changedFirst, cal->documentHistory.changedEnd);
+        fileActions->refresh_document_checksum(*cal);
+    }
     for (auto *window : ui->mdiArea->subWindowList())
         if (window->isVisible() && window->objectName().section(',', 0, 0).toULongLong() == cal->documentId)
         {
@@ -1797,7 +1826,11 @@ void MainWindow::refresh_document_views(int index, bool bytesChanged)
         item->setToolTip(0, cal->FullFileName + (modified ? tr("\nUnsaved changes") : QString()));
     }
     if (selected_document() == index)
+    {
         CalibrationTreeWidget::refreshModifiedMaps(ui->calibrationDataTreeWidget, cal);
+        CalibrationTreeWidget::refreshChecksumStatus(ui->calibrationDataTreeWidget, cal);
+        if (bytesChanged) update_protocol_info(index);
+    }
     emit romDocumentsChanged();
 }
 
@@ -1841,17 +1874,10 @@ bool MainWindow::save_document(int index, bool saveAs)
             QMessageBox::warning(this, tr("Save ROM"), tr("Another open ROM uses this path."));
             return false;
         }
-    // Run the existing checksum routine on a copy. Cancel or I/O failure
+    // Resolve checksum from this document, on a copy. Cancel or I/O failure
     // must not change the live document, its path, or its saved baseline.
     FileActions::EcuCalDefStructure output = *cal;
-    const QString method = cal->RomInfo.value(fileActions->FlashMethod).trimmed();
-    if ((!method.isEmpty() && method != configValues->flash_protocol_selected_protocol_name) ||
-        (!cal->McuType.trimmed().isEmpty() && cal->McuType != configValues->flash_protocol_selected_mcu))
-    {
-        if (QMessageBox::question(this, tr("Checksum selection"), tr("The selected protocol or MCU differs from this ROM. Save without checksum correction?"), QMessageBox::Save | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Save)
-            return false;
-    }
-    else if (!fileActions->checksum_correction(&output, true))
+    if (!fileActions->checksum_document(output))
         return false;
     if (output.FullRomData.size() != cal->FullRomData.size())
     {
@@ -1895,8 +1921,6 @@ bool MainWindow::confirm_document_close(int index)
     }
     if (choice == QMessageBox::Save)
     {
-        // Use the ordinary document-selection path before the legacy checksum call.
-        select_document(index);
         return save_document(index, cal->FullFileName.isEmpty());
     }
     return choice == QMessageBox::Discard;
@@ -1990,6 +2014,7 @@ void MainWindow::calibration_files_treewidget_item_selected(QTreeWidgetItem *ite
 {
     if (documentDialogActive || !item) return;
     while (item->parent()) item = item->parent();
+    manualProtocolDocumentId = 0;
     select_document(ui->calibrationFilesTreeWidget->indexOfTopLevelItem(item));
 }
 
@@ -2090,7 +2115,11 @@ void MainWindow::close_calibration()
         }
         ecuCalDef[ecuCalDefIndex] = nullptr;
         if (ecuCalDefIndex) select_document(qMax(0, index - 1));
-        else ui->calibrationDataTreeWidget->clear();
+        else {
+            manualProtocolDocumentId = 0;
+            ui->calibrationDataTreeWidget->clear();
+            refresh_protocol_status();
+        }
     }
     emit romDocumentsChanged();
 }
