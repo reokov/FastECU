@@ -12,6 +12,7 @@
 #include <QWidget>
 #include <QtCharts/QChartView>
 #include <QLineSeries>
+#include <initializer_list>
 
 #include <kernelcomms.h>
 #include <kernelmemorymodels.h>
@@ -55,6 +56,9 @@ private:
 
     bool kill_process = false;
     bool kernel_alive = false;
+    bool read_cleanup_ok = true;
+    int read_timeout_ms = 2000;
+    int read_pending_ms = 10000;
     bool request_denso_kernel_init = false;
     bool request_denso_kernel_id = false;
 
@@ -84,6 +88,12 @@ private:
 
     int connect_bootloader();
     int read_mem(uint32_t start_addr, uint32_t length);
+    int read_image(uint32_t length, QByteArray &image);
+    bool send_read_frame(const QByteArray &request, bool cleanup = false);
+    bool read_exchange(const QByteArray &request, QByteArray &response, uint8_t service,
+                       std::initializer_list<uint8_t> positive, int exactSize = 0,
+                       int settleMs = 0, bool cleanup = false);
+    bool finish_read_session();
     int write_mem();
     int reflash_block(const uint8_t *newdata, const struct flashdev_t *fdt, unsigned blockno);
     int erase_mem();
