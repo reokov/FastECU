@@ -38,7 +38,10 @@ struct QByteArray {
     std::string bytes;
     int length() const {return int(bytes.size());}
     int size() const {return length();}
+    bool isEmpty() const {return bytes.empty();}
     const char *constData() const {return bytes.data();}
+    QByteArray mid(int from,int count) const {return {bytes.substr(from,count)};}
+    bool operator!=(const QByteArray &o) const {return bytes!=o.bytes;}
     char at(int i) const {return bytes.at(i);}
 };
 template<class T> using QScopedArrayPointer=std::unique_ptr<T[]>;
@@ -65,16 +68,22 @@ struct FlashEcuSubaruHitachiSH72543rCan {
     Cal *ecuCalDef=&cal;
     QString cmd_type="write";
     bool kill_process=false,kernel_alive=false,write_in_progress=false,read_cleanup_ok=true,sh7059_identity_confirmed=false;
+    QByteArray sh7059_cal_id;
+    bool require_sh7059_cal_id_match=true;
     bool shortTransform=false;
     bool connectOk=true,eraseOk=true,checksumOk=true,readOk=true;
     int confirmation=QMessageBox::Ok,recovery=QMessageBox::Yes;
     int mcu_type_index=0,connections=0,erases=0,transfers=0,reads=0,ignition=0,infos=0,dialogs=0,finished=0,closes=0,errors=0;
     uint32_t flashbytescount=0,flashbytesindex=0;
     bool offConfirmed=false,offUnconfirmed=false;
+    int mismatchWarnings=0,mismatchErrors=0,unavailableWarnings=0;
     QString tr(const char *s){return QString(s);}
     void LOG_I(const QString &s,bool,bool){if(s.find("Operator confirmed ignition OFF.")==0)offConfirmed=true;}
-    void LOG_W(const QString &s,bool,bool){if(s.find("Ignition OFF not confirmed.")==0)offUnconfirmed=true;}
-    void LOG_E(const QString&,bool,bool){++errors;}
+    void LOG_W(const QString &s,bool,bool){if(s.find("Ignition OFF not confirmed.")==0)offUnconfirmed=true;
+        if(s=="ECU CAL ID does not match the loaded ROM CAL ID.")++mismatchWarnings;
+        if(s=="ECU CAL ID is unavailable; comparison with the loaded ROM was not possible.")++unavailableWarnings;}
+    void LOG_E(const QString &s,bool,bool){++errors;
+        if(s=="ECU CAL ID does not match the loaded ROM CAL ID. Write cancelled.")++mismatchErrors;}
     void LOG_D(const QString&,bool,bool){}
     void external_logger(const QString &s){assert(s=="Finished");++finished;}
     void close(){QCloseEvent e;closeEvent(&e);assert(!e.ignored);++closes;}
@@ -134,22 +143,30 @@ int main(){
     }
     {FlashEcuSubaruHitachiSH72543rCan d;d.cmd_type="read";d.readOk=false;
      assert(d.finish(QMessageBox::Ok)==STATUS_ERROR&&d.reads==1&&d.ignition==0&&d.dialogs==1);++n;}
-    // A synthetic complete image with matching markers and a valid checksum.
+    // Two synthetic CAL IDs; require format and checksum, never a fixed value.
     std::string image(0x180000,'\0');
-    const auto put=[&](size_t p,uint16_t v){image[p]=char(v>>8);image[p+1]=char(v);};
-    put(0x8000,0x5555);put(image.size()-14,0xAAAA);image.replace(0x19040,8,"LF6A200A");
-    put(image.size()-2,uint16_t(0x5AA5-rom_checksum_profile::sumWords(image.data(),0x8000,image.size())));
+    const auto put=[](std::string &v,size_t p,uint16_t w){v[p]=char(w>>8);v[p+1]=char(w);};
+    const auto balance=[&](std::string &v){put(v,v.size()-2,0);put(v,v.size()-2,uint16_t(0x5AA5-rom_checksum_profile::sumWords(v.data(),0x8000,v.size())));};
+    put(image,0x8000,0x5555);put(image,image.size()-14,0xAAAA);image.replace(0x19040,8,"TEST1234");
+    balance(image);
     assert(rom_checksum_profile::supportedSh7059Image(image.data(),image.size()));
-    for(int mode=0;mode<7;++mode){
+    for(bool require:{true,false})for(int mode=0;mode<10;++mode){
         FlashEcuSubaruHitachiSH72543rCan d;d.mcu_type_index=2;d.cal.FullRomData.bytes=image;d.sh7059_identity_confirmed=true;
+        d.sh7059_cal_id.bytes="TEST1234";d.require_sh7059_cal_id_match=require;
         if(mode==1)d.sh7059_identity_confirmed=false;
         if(mode==2)d.cal.FullRomData.bytes[0x8100]^=1;
-        if(mode==3)d.cal.FullRomData.bytes[0x19040]='X';
+        if(mode==3){d.cal.FullRomData.bytes[0x19040]='!';balance(d.cal.FullRomData.bytes);}
         if(mode==4)d.cal.FullRomData.bytes.pop_back();
         if(mode==5)d.kernel_alive=true;
         if(mode==6)d.shortTransform=true;
-        assert(d.finish(QMessageBox::Ok)==(mode==0?STATUS_SUCCESS:STATUS_ERROR));
-        assert(d.erases==(mode==0?1:0)&&d.transfers==(mode==0?1:0)&&d.ignition==(mode==0?1:0));++n;
+        if(mode==7)d.sh7059_cal_id.bytes="TEST5678";
+        if(mode==8)d.sh7059_cal_id.bytes.clear();
+        if(mode==9){d.sh7059_cal_id.bytes="TEST5678";d.cal.FullRomData.bytes.replace(0x19040,8,"TEST5678");balance(d.cal.FullRomData.bytes);}
+        const bool ok=mode==0||mode==8||mode==9||(mode==7&&!require);
+        assert(d.finish(QMessageBox::Ok)==(ok?STATUS_SUCCESS:STATUS_ERROR));
+        assert(d.erases==int(ok)&&d.transfers==int(ok)&&d.ignition==int(ok));
+        assert(d.mismatchWarnings==int(mode==7&&!require)&&d.mismatchErrors==int(mode==7&&require));
+        assert(d.unavailableWarnings==int(mode==8));++n;
     }
     std::cout<<"PASS "<<n<<" Hitachi finish/result propagation scenarios\n";
 }

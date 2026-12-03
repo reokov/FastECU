@@ -90,6 +90,7 @@
           </property>
          </widget>
          <widget class="QWidget" name="ui_page"/>
+         <widget class="QWidget" name="programming_page"/>
         </widget>
        </item>
       </layout>

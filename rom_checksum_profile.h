@@ -12,7 +12,7 @@ namespace rom_checksum_profile {
 
 // Offline checksum geometry. These profiles must not authorize an ECU operation.
 // SH7254x uses the same range and target as the existing checksum module.
-// SH7059 transport is an experimental, calibration-limited candidate.
+// SH7059 transport is an experimental candidate; image checks are not hardware identification.
 enum class Algorithm { Hitachi7059, Hitachi7254 };
 struct Profile {
     const char *memmodel;
@@ -170,19 +170,16 @@ inline Result inspect(const Profile &p, const char *data, std::size_t size)
     return {sum == checksumTarget ? State::Pass : State::Fail, sum};
 }
 
-// The currently observed SH7059 factory-access evidence is for one calibration.
-// This check is an admission restriction, not a physical MCU identification.
-inline bool supportedSh7059CalId(const char *id, std::size_t size)
+// Validate the format, not a fixed calibration value.
+inline bool validSh7059CalId(const char *id, std::size_t size)
 {
-    return id && size == 8 && std::memcmp(id, "LF6A200A", 8) == 0;
+    return id && size == 8 && asciiCalId(id);
 }
 
 inline bool supportedSh7059Image(const char *data, std::size_t size)
 {
     const auto &p = profiles[0];
-    return data && size == p.size &&
-           supportedSh7059CalId(data + 0x19040, 8) &&
-           inspect(p, data, size).state == State::Pass;
+    return inspect(p, data, size).state == State::Pass;
 }
 
 enum class Correction { Unchanged, Corrected, InvalidLayout, Unsupported, VerificationFailed };

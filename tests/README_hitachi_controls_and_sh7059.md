@@ -8,7 +8,7 @@ TesterPresent and a dedicated bytewise readback Verify mode are excluded
 from the revised PR09 scope. Ordinary Read and R17 ROM Compare are retained. This contribution does not transmit
 CommunicationControl or ControlDTCSetting, add a new authorization
 mechanism, or introduce a new Recovery Write mode. The later SH7059
-LF6A200A candidate is a separate integration contribution.
+candidate is a separate integration contribution.
 
 ## CommunicationControl / ControlDTCSetting
 
@@ -50,7 +50,7 @@ The existing conservative page pacing remains unchanged.
 Ten synthetic audit tests pass. No raw capture, private firmware data,
 ECU identification payload or authentication material is included.
 
-## SH7059 Hitachi — experimental LF6A200A candidate
+## SH7059 Hitachi — experimental candidate
 
 The complete November 28 read trace was inspected: 1,536 read requests,
 1,536 complete 1,024-byte responses, 1,572,864 image bytes, zero observed
@@ -68,10 +68,21 @@ raw trace or authorization material is bundled.
 
 The candidate uses its own SH7059_HITACHI model and catalog entry, normal
 identified factory access only, the existing read/write transaction, the
-observed geometry, and the original checksum routine. The supported live
-calibration is LF6A200A only. Before Write the linked document must have
-correct identity, size, layout and already-valid checksum. No new checksum
-correction algorithm or unvalidated calibration is admitted. No OBK
+observed geometry, and the original checksum routine. There is no fixed
+CAL ID in the protocol, driver or image-admission policy. Available evidence
+is limited to the captured calibration; other calibrations are unverified.
+Before Write the linked document must have correct identity, size, layout
+and already-valid checksum. No new checksum correction algorithm is added.
+At least one of the two existing identification queries (CAL ID and ECU ID)
+must return a valid identifier; an absent or invalid reply to either
+individual query is not fatal. No valid identifier means no programming.
+Edit > Settings > Programming > Hitachi SH7059 provides the persistent
+"Require matching ECU and ROM CAL IDs before Write" checkbox (default on).
+If both CAL IDs are available, a mismatch blocks Write when checked, and
+is logged as a warning when unchecked. If ECU CAL ID is unavailable but a
+valid ECU ID was received, log that comparison was not possible and
+continue the normal admission process. This does not establish hardware
+compatibility; the other checks are unchanged. No OBK
 recovery probe, new authorization provider, automatic bytewise Verify,
 TesterPresent or network-control service is added. A missing or ambiguous
 page ACK stops SH7059 Write without resending; the existing SH7254R retry

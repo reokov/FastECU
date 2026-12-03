@@ -15,10 +15,11 @@ The optional make must be Subaru if present.
 
 All three sums are modulo 65536 with target 0x5AA5. Expected start/end
 markers and matching boot/application format words are mandatory. SH7059
-also checks the fixed ASCII calibration ID and mirrored part number. SH7059
-checksum correction remains unsupported. The experimental LF6A200A transport
-candidate is admitted only for a complete linked image with a valid existing
-checksum; other SH7059 calibrations remain inspection-only.
+also checks the eight-character ASCII calibration identifier at the known
+model offset and mirrored part number. SH7059 checksum correction remains
+unsupported. The experimental SH7059 transport candidate is admitted only
+for a complete linked image with a valid existing checksum; no particular
+CAL ID is hardcoded.
 For SH72543R/SH72544R, correction adjusts only the existing final BE16 balance
 word and verifies the result. The arithmetic is shared with the existing
 checksum module. An already valid image is unchanged. The live document is

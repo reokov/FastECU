@@ -175,6 +175,7 @@ FileActions::ConfigValuesStructure *FileActions::read_config_file(ConfigValuesSt
     }
     QXmlStreamReader reader(&file);
     bool canonicalDatalog = false;
+    configValues->require_sh7059_cal_id_match = true;
     configValues->calibration_files.clear();
     configValues->romraider_definition_files.clear();
 
@@ -236,6 +237,17 @@ FileActions::ConfigValuesStructure *FileActions::read_config_file(ConfigValuesSt
                                     else
                                         configValues->table_palette = appearance::tablePaletteName(value);
                                 }
+                                reader.skipCurrentElement();
+                            }
+                        }
+                        else if (reader.name() == QStringLiteral("setting") &&
+                                 reader.attributes().value("name") == QStringLiteral("require_sh7059_cal_id_match"))
+                        {
+                            while (reader.readNextStartElement())
+                            {
+                                if (reader.name() == QStringLiteral("value"))
+                                    configValues->require_sh7059_cal_id_match =
+                                        reader.attributes().value("data") != QStringLiteral("false");
                                 reader.skipCurrentElement();
                             }
                         }
@@ -530,6 +542,13 @@ FileActions::ConfigValuesStructure *FileActions::save_config_file(FileActions::C
     stream.writeAttribute("name", "table_palette");
     stream.writeStartElement("value");
     stream.writeAttribute("data", configValues->table_palette);
+    stream.writeEndElement();
+    stream.writeEndElement();
+
+    stream.writeStartElement("setting");
+    stream.writeAttribute("name", "require_sh7059_cal_id_match");
+    stream.writeStartElement("value");
+    stream.writeAttribute("data", configValues->require_sh7059_cal_id_match ? "true" : "false");
     stream.writeEndElement();
     stream.writeEndElement();
 
@@ -2066,7 +2085,7 @@ static void refresh_hitachi_checksum_profile(FileActions::EcuCalDefStructure &ca
         cal.checksumProfileStatus += QObject::tr("; protocol metadata conflict");
     } else if (p->algorithm == Algorithm::Hitachi7059) {
         cal.checksumProfileStatus += supportedSh7059Image(cal.FullRomData.constData(), std::size_t(cal.FullRomData.size()))
-            ? QObject::tr("; experimental LF6A200A candidate")
+            ? QObject::tr("; experimental SH7059 candidate")
             : QObject::tr("; SH7059 Write not admitted for this image");
     }
 }

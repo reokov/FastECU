@@ -81,6 +81,7 @@ public:
         QString toolbar_iconsize = "32";
         QString theme = "system";
         QString table_palette = "default";
+        bool require_sh7059_cal_id_match = true;
 
         QString app_base_config_directory = user_paths::defaultRoot();
         QString base_config_directory = app_base_config_directory;

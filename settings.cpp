@@ -22,6 +22,7 @@ Settings::Settings(FileActions::ConfigValuesStructure *configValues, QWidget *pa
 
     ui->dir_page->setLayout(create_files_config_page(configValues));
     ui->ui_page->setLayout(create_ui_config_page(configValues));
+    ui->programming_page->setLayout(create_programming_config_page(configValues));
 
     ui->save_button->hide();
     //connect(ui->save_button, SIGNAL (clicked()), this, SLOT (save_config_file()));
@@ -235,6 +236,23 @@ QVBoxLayout *Settings::create_ui_config_page(FileActions::ConfigValuesStructure 
     return ui_config_layout;
 }
 
+QVBoxLayout *Settings::create_programming_config_page(FileActions::ConfigValuesStructure *configValues)
+{
+    QGroupBox *hitachi_group = new QGroupBox(tr("Hitachi SH7059"));
+    QVBoxLayout *hitachi_layout = new QVBoxLayout(hitachi_group);
+    QCheckBox *cal_id_match = new QCheckBox(tr("Require matching ECU and ROM CAL IDs before Write"), hitachi_group);
+    cal_id_match->setObjectName("requireSh7059CalIdMatch");
+    cal_id_match->setChecked(configValues->require_sh7059_cal_id_match);
+    cal_id_match->setToolTip(tr("If disabled, a CAL ID mismatch is logged as a warning. A missing CAL ID is reported separately. Other admission checks remain active."));
+    connect(cal_id_match, &QCheckBox::toggled, this,
+            [configValues](bool checked) { configValues->require_sh7059_cal_id_match = checked; });
+    hitachi_layout->addWidget(cal_id_match);
+    QVBoxLayout *layout = new QVBoxLayout;
+    layout->addWidget(hitachi_group);
+    layout->addStretch(1);
+    return layout;
+}
+
 void Settings::create_list_icons()
 {
     QListWidgetItem *file_config_item = new QListWidgetItem(ui->list_widget);
@@ -250,6 +268,12 @@ void Settings::create_list_icons()
     ui_config_item->setSizeHint(QSize(64, 64));
     //uiConfigButton->setTextAlignment(Qt::AlignHCenter);
     ui_config_item->setFlags(Qt::ItemIsSelectable | Qt::ItemIsEnabled);
+
+    QListWidgetItem *programming_config_item = new QListWidgetItem(ui->list_widget);
+    programming_config_item->setIcon(QIcon(":/icons/preferences-system.png"));
+    programming_config_item->setText(tr("Programming"));
+    programming_config_item->setSizeHint(QSize(64, 64));
+    programming_config_item->setFlags(Qt::ItemIsSelectable | Qt::ItemIsEnabled);
 
     connect(ui->list_widget, &QListWidget::currentItemChanged, this, &Settings::change_page);
 }

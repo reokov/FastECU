@@ -35,7 +35,7 @@ class FlashEcuSubaruHitachiSH72543rCan : public QDialog
     Q_OBJECT
 
 public:
-    explicit FlashEcuSubaruHitachiSH72543rCan(SerialPortActions *serial, FileActions::EcuCalDefStructure *ecuCalDef, QString cmd_type, QWidget *parent = nullptr);
+    explicit FlashEcuSubaruHitachiSH72543rCan(SerialPortActions *serial, FileActions::EcuCalDefStructure *ecuCalDef, QString cmd_type, QWidget *parent = nullptr, bool requireSh7059CalIdMatch = true);
     ~FlashEcuSubaruHitachiSH72543rCan();
 
     void run();
@@ -51,6 +51,7 @@ signals:
 private:
     FileActions::EcuCalDefStructure *ecuCalDef;
     QString cmd_type;
+    const bool require_sh7059_cal_id_match;
 
     #define STATUS_SUCCESS							0x00
     #define STATUS_ERROR							0x01
@@ -60,6 +61,7 @@ private:
     bool read_cleanup_ok = true;
     bool write_in_progress = false;
     bool sh7059_identity_confirmed = false;
+    QByteArray sh7059_cal_id;
     int read_timeout_ms = 2000;
     int read_pending_ms = 10000;
     bool request_denso_kernel_init = false;

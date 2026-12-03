@@ -8,10 +8,11 @@
 
 //QT_CHARTS_USE_NAMESPACE
 
-FlashEcuSubaruHitachiSH72543rCan::FlashEcuSubaruHitachiSH72543rCan(SerialPortActions *serial, FileActions::EcuCalDefStructure *ecuCalDef, QString cmd_type, QWidget *parent)
+FlashEcuSubaruHitachiSH72543rCan::FlashEcuSubaruHitachiSH72543rCan(SerialPortActions *serial, FileActions::EcuCalDefStructure *ecuCalDef, QString cmd_type, QWidget *parent, bool requireSh7059CalIdMatch)
     : QDialog(parent)
     , ecuCalDef(ecuCalDef)
     , cmd_type(cmd_type)
+    , require_sh7059_cal_id_match(requireSh7059CalIdMatch)
     , ui(new Ui::EcuOperationsWindow)
 {
     ui->setupUi(this);
@@ -66,11 +67,11 @@ void FlashEcuSubaruHitachiSH72543rCan::run()
         if (!rom_checksum_profile::supportedSh7059Image(ecuCalDef->FullRomData.constData(),
                 std::size_t(ecuCalDef->FullRomData.size())))
         {
-            emit LOG_E("SH7059 requires a complete, checksum-valid LF6A200A image. Write cancelled.", true, true);
+            emit LOG_E("SH7059 requires a complete, checksum-valid ROM image. Write cancelled.", true, true);
             return;
         }
         if (QMessageBox::question(this, tr("Experimental Hitachi SH7059"),
-            tr("This LF6A200A write path is not yet hardware-validated. Use only a controlled bench, after a successful Read and backup, with a known compatible image and recovery provision. Continue?"),
+            tr("This SH7059 write path is not yet hardware-validated. Use only a controlled bench, after a successful Read and backup, with a known compatible image and recovery provision. Continue?"),
             QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes)
             return;
     }
@@ -480,26 +481,44 @@ int FlashEcuSubaruHitachiSH72543rCan::connect_bootloader()
 int FlashEcuSubaruHitachiSH72543rCan::identify_sh7059()
 {
     sh7059_identity_confirmed = false;
-    QByteArray response;
-    if (!read_exchange(QByteArray::fromHex("000007E00904"), response,
-                       0x09, {0x49, 0x04, 0x01}, 23) ||
-        !rom_checksum_profile::supportedSh7059CalId(response.constData() + 7, 8))
+    sh7059_cal_id.clear();
+    QByteArray response, ecuId;
+    if (read_exchange(QByteArray::fromHex("000007E00904"), response,
+                      0x09, {0x49, 0x04, 0x01}, 23) &&
+        rom_checksum_profile::validSh7059CalId(response.constData() + 7, 8))
+        sh7059_cal_id = response.mid(7, 8);
+    else
+        emit LOG_W("SH7059 CAL ID not available or invalid.", true, true);
+
+    if (!kill_process && read_exchange(QByteArray::fromHex("000007E0AA"), response,
+                                       0xAA, {0xEA}) && response.size() >= 13)
     {
-        emit LOG_E("SH7059 calibration not supported or not identified. Operation cancelled.", true, true);
-        return STATUS_ERROR;
+        const QByteArray id = response.mid(8, 5);
+        if (id != QByteArray::fromHex("0000000000") && id != QByteArray::fromHex("FFFFFFFFFF"))
+            ecuId = id;
     }
-    // Require a valid ECU identification response as well; this remains a
-    // calibration-limited candidate, not independent silicon identification.
-    if (!read_exchange(QByteArray::fromHex("000007E0AA"), response,
-                       0xAA, {0xEA}) || response.size() < 13)
+    if (ecuId.isEmpty())
+        emit LOG_W("SH7059 ECU ID not available or invalid.", true, true);
+    if (kill_process || (sh7059_cal_id.isEmpty() && ecuId.isEmpty()))
     {
-        emit LOG_E("SH7059 ECU identification failed. Operation cancelled.", true, true);
+        emit LOG_E("SH7059 identification failed: no valid identifier received or operation cancelled.", true, true);
         return STATUS_ERROR;
     }
     sh7059_identity_confirmed = true;
     if (cmd_type == "read")
-        ecuCalDef->RomId = QString("LF6A200A_") + QString::fromLatin1(response.mid(8, 5).toHex().toUpper()) + "_";
-    emit LOG_I("SH7059 LF6A200A identification confirmed; physical flash size is not independently verified.", true, true);
+    {
+        if (!sh7059_cal_id.isEmpty() && !ecuId.isEmpty())
+            ecuCalDef->RomId = QString::fromLatin1(sh7059_cal_id) + "_" + QString::fromLatin1(ecuId.toHex().toUpper()) + "_";
+        else if (!sh7059_cal_id.isEmpty())
+            ecuCalDef->RomId = QString::fromLatin1(sh7059_cal_id) + "_";
+        else
+            ecuCalDef->RomId = QString::fromLatin1(ecuId.toHex().toUpper()) + "_";
+    }
+    if (!sh7059_cal_id.isEmpty())
+        emit LOG_I("CAL ID: " + QString::fromLatin1(sh7059_cal_id), true, true);
+    if (!ecuId.isEmpty())
+        emit LOG_I("ECU ID: " + QString::fromLatin1(ecuId.toHex().toUpper()), true, true);
+    emit LOG_I("SH7059 identification received; physical flash size is not independently verified.", true, true);
     return STATUS_SUCCESS;
 }
 
@@ -571,7 +590,7 @@ int FlashEcuSubaruHitachiSH72543rCan::read_mem(uint32_t start_addr, uint32_t len
     if (status != STATUS_SUCCESS || kill_process)
         return STATUS_ERROR;
 
-    if (length == 0x180000 && !rom_checksum_profile::supportedSh7059CalId(image.constData() + 0x19040, 8))
+    if (length == 0x180000 && !sh7059_cal_id.isEmpty() && image.mid(0x19040, 8) != sh7059_cal_id)
     {
         emit LOG_E("SH7059 readback calibration does not match the identified target.", true, true);
         return STATUS_ERROR;
@@ -647,12 +666,25 @@ int FlashEcuSubaruHitachiSH72543rCan::write_mem()
     QString filename;
 
     filedata = ecuCalDef->FullRomData;
-    if (flashdevices[mcu_type_index].romsize == 0x180000 &&
-        (!sh7059_identity_confirmed || kernel_alive ||
-         !rom_checksum_profile::supportedSh7059Image(filedata.constData(), std::size_t(filedata.size()))))
+    if (flashdevices[mcu_type_index].romsize == 0x180000)
     {
-        emit LOG_E("SH7059 image or target not admitted; nothing erased.", true, true);
-        return STATUS_ERROR;
+        if (!sh7059_identity_confirmed || kernel_alive ||
+            !rom_checksum_profile::supportedSh7059Image(filedata.constData(), std::size_t(filedata.size())))
+        {
+            emit LOG_E("SH7059 image or target not admitted; nothing erased.", true, true);
+            return STATUS_ERROR;
+        }
+        if (sh7059_cal_id.isEmpty())
+            emit LOG_W("ECU CAL ID is unavailable; comparison with the loaded ROM was not possible.", true, true);
+        else if (filedata.mid(0x19040, 8) != sh7059_cal_id)
+        {
+            if (require_sh7059_cal_id_match)
+            {
+                emit LOG_E("ECU CAL ID does not match the loaded ROM CAL ID. Write cancelled.", true, true);
+                return STATUS_ERROR;
+            }
+            emit LOG_W("ECU CAL ID does not match the loaded ROM CAL ID.", true, true);
+        }
     }
 
     // Refuse to start (before anything is erased) if the image does not cover every flashed block of the

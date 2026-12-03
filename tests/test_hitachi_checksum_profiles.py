@@ -213,16 +213,16 @@ static void adapterTests(){unsigned prev=count;
         check(cal.checksumDocumentMethod=="subaruhitachi");
         check(cal.RomInfo[FileActions::ChecksumModule]=="subaruhitachi");
         const int row=resolve_document_protocol(cal,cfg);
-        check((row<0)==(p.algorithm==Algorithm::Hitachi7059));
+        check(row>=0);
         if(row>=0)check(cfg.flash_protocol_protocol_name.value(row)==p.protocol&&cfg.flash_protocol_mcu.value(row)==p.mcu);
         check(!contains(cal.checksumProfileStatus,"offline only"));
-        check(contains(cal.checksumProfileStatus,"Write not admitted")==(&p==&profiles[0]));
+        check(contains(cal.checksumProfileStatus,"experimental SH7059 candidate")==(&p==&profiles[0]));
         cal=document(p);cal.RomInfo[FileActions::FlashMethod]=p.protocol;inspect_hitachi_checksum_profile(cal,cfg);check(cal.checksumDocumentMethod==p.protocol);
         check(resolve_document_protocol(cal,cfg)==row);
         // Both XML formats must choose the same profile, not first/last alias.
         cal=document(p);cal.use_ecuflash_definition=false;cal.use_romraider_definition=true;inspect_hitachi_checksum_profile(cal,cfg);check(resolve_document_protocol(cal,cfg)==row);
         // Current status follows changes, undo-equivalent byte restore and correction.
-        cal.FullRomData.bytes[p.start+0x100]^=1;refresh_hitachi_checksum_profile(cal,cfg);check(contains(cal.checksumProfileStatus,"FAIL (0x"));check(resolve_document_protocol(cal,cfg)==row);
+        cal.FullRomData.bytes[p.start+0x100]^=1;refresh_hitachi_checksum_profile(cal,cfg);check(contains(cal.checksumProfileStatus,"FAIL (0x"));check(resolve_document_protocol(cal,cfg)==(p.algorithm==Algorithm::Hitachi7059?-1:row));
         cal.FullRomData.bytes=before;refresh_hitachi_checksum_profile(cal,cfg);check(contains(cal.checksumProfileStatus,"PASS (0x5aa5)"));
         cal=document(p);cal.RomId="OTHER123";inspect_hitachi_checksum_profile(cal,cfg);check(contains(cal.checksumProfileStatus,"identity mismatch"));check(cal.checksumProfileProtocol.empty());check(resolve_document_protocol(cal,cfg)<0);
         cal=document(p);cal.RomInfo[FileActions::MemModel]="SH7058";inspect_hitachi_checksum_profile(cal,cfg);check(contains(cal.checksumProfileStatus,"conflicting XML"));
@@ -252,35 +252,36 @@ static void adapterTests(){unsigned prev=count;
     auto invalid=document(profiles[2]);inspect_hitachi_checksum_profile(invalid,config);invalid.FullRomData.bytes[0x6000]^=1;const auto badBytes=invalid.FullRomData.bytes;
     QMessageBox::answer=QMessageBox::Cancel;check(!fa.checksum_document(invalid)&&invalid.FullRomData.bytes==badBytes);
     QMessageBox::answer=QMessageBox::Save;check(fa.checksum_document(invalid)&&invalid.FullRomData.bytes==badBytes);
-    auto offline=document(profiles[0]);inspect_hitachi_checksum_profile(offline,config);check(fa.document_protocol_index(offline)<0);check(!fa.document_manual_protocol_allowed(offline,rowA));
-    check(fa.checksum_document(offline));offline.FullRomData.bytes[0x8100]^=1;const auto offBytes=offline.FullRomData.bytes;
-    QMessageBox::answer=QMessageBox::Cancel;check(!fa.checksum_document(offline)&&offline.FullRomData.bytes==offBytes);
-    // A supported synthetic LF6A200A image must have valid identity and checksum;
-    // a valid checksum for a different calibration is insufficient.
-    auto candidate=document(profiles[0]);
-    candidate.RomId="LF6A200A";
-    candidate.RomInfo[FileActions::XmlId]="LF6A200A";
-    candidate.RomInfo[FileActions::InternalIdAddress]="19040";
-    candidate.RomInfo[FileActions::InternalIdString]="LF6A200A";
-    auto &candidateBytes=candidate.FullRomData.bytes;
-    candidateBytes.replace(0x19040,8,"LF6A200A");
-    put(candidateBytes,candidateBytes.size()-2,0);
-    put(candidateBytes,candidateBytes.size()-2,std::uint16_t(checksumTarget-independent(candidateBytes,profiles[0].start)));
-    inspect_hitachi_checksum_profile(candidate,config);
-    const int rowC=fa.document_protocol_index(candidate);
-    check(rowC>=0&&config.flash_protocol_protocol_name.value(rowC)==profiles[0].protocol);
-    check(contains(candidate.checksumProfileStatus,"experimental LF6A200A"));
-    config.flash_protocol_selected_protocol_name=profiles[0].protocol;
-    config.flash_protocol_selected_mcu=profiles[0].mcu;
-    const auto candidateBefore=candidateBytes;
-    check(fa.checksum_correction(&candidate)==&candidate&&candidateBytes==candidateBefore);
-    candidateBytes[0x8100]^=1;const auto invalidCandidate=candidateBytes;
-    check(fa.document_protocol_index(candidate)<0);
-    check(!fa.checksum_correction(&candidate)&&candidateBytes==invalidCandidate);
-    candidateBytes=candidateBefore;
-    check(!supportedSh7059Image(nullptr,profiles[0].size));
-    check(!supportedSh7059Image(candidateBytes.data(),candidateBytes.size()-1));
-    check(supportedSh7059Image(candidateBytes.data(),candidateBytes.size()));
+    auto sh7059=document(profiles[0]);inspect_hitachi_checksum_profile(sh7059,config);check(fa.document_protocol_index(sh7059)>=0);check(!fa.document_manual_protocol_allowed(sh7059,rowA));
+    check(fa.checksum_document(sh7059));sh7059.FullRomData.bytes[0x8100]^=1;const auto offBytes=sh7059.FullRomData.bytes;
+    QMessageBox::answer=QMessageBox::Cancel;check(!fa.checksum_document(sh7059)&&sh7059.FullRomData.bytes==offBytes);
+    // Admit different valid SH7059 CAL IDs through the same protocol.
+    for(const char *id:{"TEST1234","TEST5678"}){
+        auto candidate=document(profiles[0]);
+        candidate.RomId=id;
+        candidate.RomInfo[FileActions::XmlId]=id;
+        candidate.RomInfo[FileActions::InternalIdAddress]="19040";
+        candidate.RomInfo[FileActions::InternalIdString]=id;
+        auto &candidateBytes=candidate.FullRomData.bytes;
+        candidateBytes.replace(0x19040,8,id);
+        put(candidateBytes,candidateBytes.size()-2,0);
+        put(candidateBytes,candidateBytes.size()-2,std::uint16_t(checksumTarget-independent(candidateBytes,profiles[0].start)));
+        inspect_hitachi_checksum_profile(candidate,config);
+        const int rowC=fa.document_protocol_index(candidate);
+        check(rowC>=0&&config.flash_protocol_protocol_name.value(rowC)==profiles[0].protocol);
+        check(contains(candidate.checksumProfileStatus,"experimental SH7059 candidate"));
+        config.flash_protocol_selected_protocol_name=profiles[0].protocol;
+        config.flash_protocol_selected_mcu=profiles[0].mcu;
+        const auto candidateBefore=candidateBytes;
+        check(fa.checksum_correction(&candidate)==&candidate&&candidateBytes==candidateBefore);
+        candidateBytes[0x8100]^=1;const auto invalidCandidate=candidateBytes;
+        check(fa.document_protocol_index(candidate)<0);
+        check(!fa.checksum_correction(&candidate)&&candidateBytes==invalidCandidate);
+        candidateBytes=candidateBefore;
+        check(!supportedSh7059Image(nullptr,profiles[0].size));
+        check(!supportedSh7059Image(candidateBytes.data(),candidateBytes.size()-1));
+        check(supportedSh7059Image(candidateBytes.data(),candidateBytes.size()));
+    }
     auto unknown=Cal{};unknown.use_ecuflash_definition=false;inspect_hitachi_checksum_profile(unknown,config);check(fa.document_protocol_index(unknown)<0);check(!fa.checksum_document(unknown));check(fa.document_manual_protocol_allowed(unknown,rowA));
     // Synthetic legacy catalog: duplicate identical vehicle rows, exact names,
     // a size-disambiguated alias, and a same-size ambiguous transport alias.

@@ -47,6 +47,7 @@ private:
 
     QVBoxLayout *create_files_config_page(FileActions::ConfigValuesStructure *configValues);
     QVBoxLayout *create_ui_config_page(FileActions::ConfigValuesStructure *configValues);
+    QVBoxLayout *create_programming_config_page(FileActions::ConfigValuesStructure *configValues);
     void create_list_icons();
     void change_page(QListWidgetItem *current, QListWidgetItem *previous);
     void set_ecuflash_def_dir();

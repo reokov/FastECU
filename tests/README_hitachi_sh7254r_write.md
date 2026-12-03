@@ -5,7 +5,7 @@
 Follow-up to the Read contribution. Existing normal and OBK programming
 requests and image geometry are retained; no new programming/recovery
 sequence, Test Write permission, or programming authorization is introduced
-by the original SH7254R changes. The separate LF6A200A candidate reuses this
+by the original SH7254R changes. The separate SH7059 candidate reuses this
 transaction under its own model and admission guards.
 
 - Check direct send results where supported; abort on an unconfirmed send.
@@ -31,7 +31,7 @@ readback is optional through ordinary Read and the existing R17 ROM Compare;
 a separate Read and Verify mode is deliberately out of scope. Physical
 identity/geometry evidence, separately exposed Recovery Write, remote/Linux
 driver status and general SH7059 transport remain open. See the separate
-LF6A200A candidate notes for the restricted experimental support.
+SH7059 candidate notes for experimental support and the identification setting.
 The recovery confirmation is not a new Recovery Write mode.
 
 ## Conservative page pacing (trace-driven follow-up)
@@ -92,13 +92,15 @@ python3 tests/test_hitachi_sh7254r_finish.py
 
 Local GCC 14.2.0, warnings as errors and UBSan (including float-cast-overflow
 for the programming test):
-- 25 reply/wait assertions and 28 read transaction scenarios PASS.
+- 25 reply/wait assertions and 35 read transaction scenarios PASS
+  (including different CAL IDs and partial/missing/invalid identification).
 - 13 completion assertions and 44 production programming/close-guard
   scenarios PASS (including full synthetic SH7059 page transfer and
   single-attempt failures).
-- 20 completion-dialog/result-propagation scenarios PASS, including
-  SH7059 image and target admission.
-- Total: 130/130 assertions/scenarios PASS on extracted production methods
+- 33 completion-dialog/result-propagation scenarios PASS, including
+  SH7059 image and target admission, configurable mismatch handling and
+  CAL ID unavailable with valid ECU ID.
+- Total: 150/150 assertions/scenarios PASS on extracted production methods
   with synthetic Qt/transport doubles. The profile/document adapter suite
   was updated for the new candidate but not run against a complete native
   checkout in this environment.

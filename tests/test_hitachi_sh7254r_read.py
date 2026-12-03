@@ -33,6 +33,9 @@ struct QByteArray {
     }
     int size() const { return int(b.size()); }
     const char *constData() const { return b.data(); }
+    void clear() { b.clear(); }
+    bool isEmpty() const { return b.empty(); }
+    bool operator!=(const QByteArray &o) const { return b!=o.b; }
     QByteArray toHex() const {
         static const char digits[]="0123456789ABCDEF";
         QByteArray a; for(unsigned char c:b){a.b+=digits[c>>4];a.b+=digits[c&15];}return a;
@@ -67,8 +70,10 @@ static QByteArray reply(const char *hex) { return QByteArray::fromHex(hex); }
 struct FakeSerial {
     enum Fault { None, SessionDenied, ShortSeed, KeyDenied, ShortPage, LongPage,
                  WrongService, ForeignOnly, SendFailure, CancelRead, CleanupTimeout,
-                 Pending, ForeignThenGood, WrongCalId, ShortCalId, BadEcuId, WrongReadbackId } fault=None;
+                 Pending, ForeignThenGood, InvalidCalId, ShortCalId, BadEcuId, WrongReadbackId } fault=None;
     bool sh7059=false;
+    bool noCalId=false, noEcuId=false, zeroEcuId=false, ffEcuId=false;
+    std::string calId="TEST1234";
     bool direct=true, open=true;
     bool *cancel=nullptr;
     std::vector<QByteArray> sent;
@@ -87,12 +92,18 @@ struct FakeSerial {
         const auto &f=sent.back();
         const auto service=uint8_t(f.at(4));
         if (service==0x09) {
+            if(noCalId)return {};
             QByteArray id=reply("000007E8490401");
-            id.b+=fault==WrongCalId?"TEST1234":"LF6A200A";
+            id.b+=fault==InvalidCalId?"TEST!234":calId;
             if(fault!=ShortCalId)id.b+=std::string(8,'\0');
             return id;
         }
-        if(service==0xAA)return fault==BadEcuId?reply("000007E8EA"):reply("000007E8EA0000000102030405");
+        if(service==0xAA){
+            if(noEcuId)return {};
+            if(zeroEcuId)return reply("000007E8EA0000000000000000");
+            if(ffEcuId)return reply("000007E8EA000000FFFFFFFFFF");
+            return fault==BadEcuId?reply("000007E8EA"):reply("000007E8EA0000000102030405");
+        }
         if (service==0x10) {
             if (uint8_t(f.at(5))==1) {
                 if (fault==CleanupTimeout) { clockMs+=ms; return {}; }
@@ -120,7 +131,7 @@ struct FakeSerial {
         if (fault==CancelRead && addr==0x400) *cancel=true;
         QByteArray result=reply("000007E863");
         result.b+=std::string(0x400,char(pageReads&0xFF));
-        if(sh7059 && addr==0x19000 && fault!=WrongReadbackId)result.b.replace(5+0x40,8,"LF6A200A");
+        if(sh7059 && addr==0x19000)result.b.replace(5+0x40,8,fault==WrongReadbackId?"OTHER123":calId);
         ++pageReads;
         if (addr==0x400) {
             if (fault==ShortPage) result.b.pop_back();
@@ -134,6 +145,7 @@ struct FlashEcuSubaruHitachiSH72543rCan {
     Cal cal; Cal *ecuCalDef=&cal; FakeSerial port; FakeSerial *serial=&port;
     bool kill_process=false, kernel_alive=false, read_cleanup_ok=true, cancelAtEnd=false;
     bool sh7059_identity_confirmed=false;
+    QByteArray sh7059_cal_id;
     QString cmd_type="read";
     int mcu_type_index=0, read_timeout_ms=2000, read_pending_ms=10000;
     int progress=0, warnings=0, seedCalls=0;
@@ -199,17 +211,29 @@ int main() {
         assert(d.read_mem(mode==2?1:0,mode==3?0x280000:0x200000)==STATUS_ERROR);
         assert(d.port.sent.empty() && d.cal.FullRomData.size()==0); ++n;
     }
-    {
-        FlashEcuSubaruHitachiSH72543rCan d;d.mcu_type_index=2;d.port.sh7059=true;
-        assert(d.identify_sh7059()==STATUS_SUCCESS&&d.sh7059_identity_confirmed);
+    for(const char *id:{"TEST1234","TEST5678"}){
+        FlashEcuSubaruHitachiSH72543rCan d;d.mcu_type_index=2;d.port.sh7059=true;d.port.calId=id;
+        assert(d.identify_sh7059()==STATUS_SUCCESS&&d.sh7059_identity_confirmed&&d.sh7059_cal_id.b==id);
         assert(d.read_mem(0,0x180000)==STATUS_SUCCESS&&d.cal.FullRomData.size()==0x180000);
         assert(d.port.pageReads==1536&&d.port.sent.size()==1542&&cleanup(d));
-        assert(d.cal.FullRomData.b.substr(0x19040,8)=="LF6A200A");++n;
+        assert(d.cal.FullRomData.b.substr(0x19040,8)==id);++n;
     }
-    for(auto fault:{FakeSerial::WrongCalId,FakeSerial::ShortCalId,FakeSerial::BadEcuId}){
-        FlashEcuSubaruHitachiSH72543rCan d;d.mcu_type_index=2;d.port.fault=fault;
-        assert(d.identify_sh7059()==STATUS_ERROR&&!d.sh7059_identity_confirmed&&d.port.pageReads==0);
-        assert(d.read_mem(0,0x180000)==STATUS_ERROR&&d.cal.FullRomData.size()==0);++n;
+    for(int mode=0;mode<9;++mode){
+        FlashEcuSubaruHitachiSH72543rCan d;d.mcu_type_index=2;d.port.sh7059=true;
+        d.port.noCalId=mode==0||mode>=5;
+        d.port.noEcuId=mode==1||mode==5;
+        d.port.zeroEcuId=mode==6;
+        d.port.ffEcuId=mode==7;
+        if(mode==2)d.port.fault=FakeSerial::InvalidCalId;
+        if(mode==3)d.port.fault=FakeSerial::ShortCalId;
+        if(mode==4||mode==8)d.port.fault=FakeSerial::BadEcuId;
+        d.sh7059_identity_confirmed=true;d.sh7059_cal_id.b="OLDID123";
+        const bool ok=mode<5, hasCal=mode==1||mode==4;
+        assert(d.identify_sh7059()==(ok?STATUS_SUCCESS:STATUS_ERROR));
+        assert(d.sh7059_identity_confirmed==ok&&d.sh7059_cal_id.b==(hasCal?d.port.calId:""));
+        assert(d.port.pageReads==0&&d.port.sent.size()==2);
+        assert(d.read_mem(0,0x180000)==(ok?STATUS_SUCCESS:STATUS_ERROR));
+        assert(d.cal.FullRomData.size()==(ok?0x180000:0));++n;
     }
     {
         FlashEcuSubaruHitachiSH72543rCan d;d.mcu_type_index=2;
