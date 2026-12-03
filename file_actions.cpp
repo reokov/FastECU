@@ -2059,11 +2059,15 @@ static void refresh_hitachi_checksum_profile(FileActions::EcuCalDefStructure &ca
                            cfg.flash_protocol_checksum.value(i).trimmed().toStdString()});
     const auto status = registration(*p, entries);
     if (status == Registration::OfflineOnly) {
-        cal.checksumProfileStatus += QObject::tr("; offline only (no factory Hitachi SH7059 transport)");
+        cal.checksumProfileStatus += QObject::tr("; offline only (Hitachi SH7059 protocol not registered)");
     } else if (status == Registration::Missing) {
         cal.checksumProfileStatus += QObject::tr("; protocol not registered");
     } else if (status == Registration::Conflict) {
         cal.checksumProfileStatus += QObject::tr("; protocol metadata conflict");
+    } else if (p->algorithm == Algorithm::Hitachi7059) {
+        cal.checksumProfileStatus += supportedSh7059Image(cal.FullRomData.constData(), std::size_t(cal.FullRomData.size()))
+            ? QObject::tr("; experimental LF6A200A candidate")
+            : QObject::tr("; SH7059 Write not admitted for this image");
     }
 }
 
@@ -2128,8 +2132,10 @@ static int resolve_document_protocol(const FileActions::EcuCalDefStructure &cal,
     if (hitachi) {
         QString reason;
         p = document_hitachi_profile(cal, reason);
-        if (!p || p->algorithm == Algorithm::Hitachi7059 ||
-            !validLayout(*p, cal.FullRomData.constData(), std::size_t(cal.FullRomData.size())))
+        if (!p || !validLayout(*p, cal.FullRomData.constData(), std::size_t(cal.FullRomData.size())))
+            return -1;
+        if (p->algorithm == Algorithm::Hitachi7059 &&
+            !supportedSh7059Image(cal.FullRomData.constData(), std::size_t(cal.FullRomData.size())))
             return -1;
     } else if (!cal.inspectorIdentityValid(cal.FullRomData)) {
         return -1;
@@ -2700,7 +2706,8 @@ FileActions::EcuCalDefStructure *FileActions::checksum_correction(EcuCalDefStruc
         knownMethod(ConfigValuesStruct.flash_protocol_selected_protocol_name.toStdString())) {
         QString reason;
         const auto *p = document_hitachi_profile(*ecuCalDef, reason);
-        if (!p || p->algorithm != Algorithm::Hitachi7254 ||
+        if (!p || (p->algorithm == Algorithm::Hitachi7059 &&
+            !supportedSh7059Image(ecuCalDef->FullRomData.constData(), std::size_t(ecuCalDef->FullRomData.size()))) ||
             ConfigValuesStruct.flash_protocol_selected_protocol_name != p->protocol ||
             ConfigValuesStruct.flash_protocol_selected_mcu != p->mcu) {
             QMessageBox::warning(this, tr("Checksum correction"), tr("No matching validated Hitachi ROM profile. Write canceled."));

@@ -31,6 +31,7 @@ enum mcu_type {
     MH8111,
     M3779x,
     M3775x,
+    SH7059_HITACHI,
     SH_INVALID
 };
 
@@ -240,6 +241,13 @@ const struct flashblock fblocks_N83M_1_5MB[] = {
     {0x08FAC000,    0x00173F00},
     {0x0911FF00,    0x00000100},
     };
+
+// Hitachi SH7059: complete selected image and observed application window.
+// Not the Denso SH7059d memory model.
+const struct flashblock fblocks_SH7059_HITACHI[] = {
+    {0x00000000,    0x00008000},
+    {0x00008000,    0x00178000},
+};
 
 const struct flashblock fblocks_SH72543R[] = {
     {0x00000000,    0x00006000},
@@ -586,6 +594,7 @@ const struct flashdev_t flashdevices[] = {
     { "MH8111", MH8111, 3 * 512 * 1024, 4, fblocks_MH8111, rblocks_MH8111, kblocks_MH8111, eblocks_MH8111 },
     { "M3779x", M3779x, 64 * 1024, 1, fblocks_M3779x, rblocks_M3779x, kblocks_M3779x, eblocks_M3779x },
     { "M3775x", M3775x, 64 * 1024, 1, fblocks_M3775x, rblocks_M3775x, kblocks_M3775x, eblocks_M3775x },
+    { "SH7059_HITACHI", SH7059_HITACHI, 1536 * 1024, 2, fblocks_SH7059_HITACHI, nullptr, nullptr, nullptr },
     { 0, SH_INVALID, 0, 0, 0, 0, 0, 0},
 };
 

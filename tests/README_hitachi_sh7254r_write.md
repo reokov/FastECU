@@ -4,8 +4,9 @@
 
 Follow-up to the Read contribution. Existing normal and OBK programming
 requests and image geometry are retained; no new programming/recovery
-sequence, Test Write permission, SH7059 support, or programming authorization
-is introduced.
+sequence, Test Write permission, or programming authorization is introduced
+by the original SH7254R changes. The separate LF6A200A candidate reuses this
+transaction under its own model and admission guards.
 
 - Check direct send results where supported; abort on an unconfirmed send.
 - Require successful programming session and access for both memory models.
@@ -29,7 +30,8 @@ firmware bytes or successful post-restart operation. Independent image
 readback is optional through ordinary Read and the existing R17 ROM Compare;
 a separate Read and Verify mode is deliberately out of scope. Physical
 identity/geometry evidence, separately exposed Recovery Write, remote/Linux
-driver status and new SH7059 transport remain open.
+driver status and general SH7059 transport remain open. See the separate
+LF6A200A candidate notes for the restricted experimental support.
 The recovery confirmation is not a new Recovery Write mode.
 
 ## Conservative page pacing (trace-driven follow-up)
@@ -90,13 +92,16 @@ python3 tests/test_hitachi_sh7254r_finish.py
 
 Local GCC 14.2.0, warnings as errors and UBSan (including float-cast-overflow
 for the programming test):
-- 25 reply/wait assertions and 20 read transaction scenarios PASS.
-- 13 completion assertions and 33 production programming/close-guard
-  scenarios PASS (including pacing, unsolicited response regression and
-  progress assertions).
-- 13 completion-dialog/result-propagation scenarios PASS, covering OK,
-  Cancel, close guard, write failures, no programmed blocks and normal Read.
-- Total: 104/104 assertions/scenarios PASS in this scope revision.
+- 25 reply/wait assertions and 28 read transaction scenarios PASS.
+- 13 completion assertions and 44 production programming/close-guard
+  scenarios PASS (including full synthetic SH7059 page transfer and
+  single-attempt failures).
+- 20 completion-dialog/result-propagation scenarios PASS, including
+  SH7059 image and target admission.
+- Total: 130/130 assertions/scenarios PASS on extracted production methods
+  with synthetic Qt/transport doubles. The profile/document adapter suite
+  was updated for the new candidate but not run against a complete native
+  checkout in this environment.
 
 The tests use extracted production methods and deterministic Qt/transport
 doubles; they do not compile the complete application, exercise native GUI

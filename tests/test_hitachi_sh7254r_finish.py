@@ -16,6 +16,7 @@ switch=extract('    switch (ret)\n    {','\n}\n\nFlashEcuSubaruHitachiSH72543rCa
 close=extract('void FlashEcuSubaruHitachiSH72543rCan::closeEvent(','\n\n')
 write=extract('int FlashEcuSubaruHitachiSH72543rCan::write_mem()','/*\n * Upload kernel')
 STUB=r'''
+#include "rom_checksum_profile.h"
 #include <cassert>
 #include <cstdint>
 #include <iostream>
@@ -36,6 +37,8 @@ struct Text : std::string {
 struct QByteArray {
     std::string bytes;
     int length() const {return int(bytes.size());}
+    int size() const {return length();}
+    const char *constData() const {return bytes.data();}
     char at(int i) const {return bytes.at(i);}
 };
 template<class T> using QScopedArrayPointer=std::unique_ptr<T[]>;
@@ -47,7 +50,8 @@ template<class T> struct QScopedValueRollback {
 struct flashblock {uint32_t start,len;};
 struct flashdev_t {const char *name;uint32_t romsize,numblocks;const flashblock *fblocks;};
 static const flashblock blocks[]={{0,0x100},{0x100,0x100}};
-static const flashdev_t flashdevices[]={{"synthetic",0x200,2,blocks},{"no writable block",0x100,1,blocks}};
+static const flashblock blocks15[]={{0,0x8000},{0x8000,0x178000}};
+static const flashdev_t flashdevices[]={{"synthetic",0x200,2,blocks},{"no writable block",0x100,1,blocks},{"SH7059_HITACHI",0x180000,2,blocks15}};
 struct QCloseEvent {bool ignored=false;void ignore(){ignored=true;}};
 struct FlashEcuSubaruHitachiSH72543rCan;
 struct QMessageBox {
@@ -60,7 +64,8 @@ struct FlashEcuSubaruHitachiSH72543rCan {
     struct Cal {QByteArray FullRomData{std::string(0x200,'Z')};} cal;
     Cal *ecuCalDef=&cal;
     QString cmd_type="write";
-    bool kill_process=false,kernel_alive=false,write_in_progress=false,read_cleanup_ok=true;
+    bool kill_process=false,kernel_alive=false,write_in_progress=false,read_cleanup_ok=true,sh7059_identity_confirmed=false;
+    bool shortTransform=false;
     bool connectOk=true,eraseOk=true,checksumOk=true,readOk=true;
     int confirmation=QMessageBox::Ok,recovery=QMessageBox::Yes;
     int mcu_type_index=0,connections=0,erases=0,transfers=0,reads=0,ignition=0,infos=0,dialogs=0,finished=0,closes=0,errors=0;
@@ -75,7 +80,7 @@ struct FlashEcuSubaruHitachiSH72543rCan {
     void close(){QCloseEvent e;closeEvent(&e);assert(!e.ignored);++closes;}
     int connect_bootloader(){++connections;assert(write_in_progress==(cmd_type=="write"));return connectOk?0:1;}
     int read_mem(uint32_t,uint32_t){++reads;return readOk?0:1;}
-    QByteArray encrypt_payload(QByteArray data,int){return data;} // no real transform
+    QByteArray encrypt_payload(QByteArray data,int){if(shortTransform)data.bytes.pop_back();return data;} // no real transform
     int erase_mem(){++erases;assert(write_in_progress);return eraseOk?0:1;}
     int reflash_block(const uint8_t*,const flashdev_t*,unsigned){++transfers;return checksumOk?0:1;}
     int write_mem();
@@ -129,6 +134,23 @@ int main(){
     }
     {FlashEcuSubaruHitachiSH72543rCan d;d.cmd_type="read";d.readOk=false;
      assert(d.finish(QMessageBox::Ok)==STATUS_ERROR&&d.reads==1&&d.ignition==0&&d.dialogs==1);++n;}
+    // A synthetic complete image with matching markers and a valid checksum.
+    std::string image(0x180000,'\0');
+    const auto put=[&](size_t p,uint16_t v){image[p]=char(v>>8);image[p+1]=char(v);};
+    put(0x8000,0x5555);put(image.size()-14,0xAAAA);image.replace(0x19040,8,"LF6A200A");
+    put(image.size()-2,uint16_t(0x5AA5-rom_checksum_profile::sumWords(image.data(),0x8000,image.size())));
+    assert(rom_checksum_profile::supportedSh7059Image(image.data(),image.size()));
+    for(int mode=0;mode<7;++mode){
+        FlashEcuSubaruHitachiSH72543rCan d;d.mcu_type_index=2;d.cal.FullRomData.bytes=image;d.sh7059_identity_confirmed=true;
+        if(mode==1)d.sh7059_identity_confirmed=false;
+        if(mode==2)d.cal.FullRomData.bytes[0x8100]^=1;
+        if(mode==3)d.cal.FullRomData.bytes[0x19040]='X';
+        if(mode==4)d.cal.FullRomData.bytes.pop_back();
+        if(mode==5)d.kernel_alive=true;
+        if(mode==6)d.shortTransform=true;
+        assert(d.finish(QMessageBox::Ok)==(mode==0?STATUS_SUCCESS:STATUS_ERROR));
+        assert(d.erases==(mode==0?1:0)&&d.transfers==(mode==0?1:0)&&d.ignition==(mode==0?1:0));++n;
+    }
     std::cout<<"PASS "<<n<<" Hitachi finish/result propagation scenarios\n";
 }
 '''
@@ -136,5 +158,5 @@ with tempfile.TemporaryDirectory() as directory:
     cpp=Path(directory)/'test.cpp';exe=Path(directory)/'test'
     cpp.write_text(STUB+close+'\n'+write+'\nint FlashEcuSubaruHitachiSH72543rCan::finish(int ret)\n{int result=STATUS_ERROR;\n'+switch+'\nreturn result;}\n'+CASES)
     subprocess.run(['g++','-std=c++14','-Wall','-Wextra','-Werror','-fsanitize=undefined',
-                    '-fno-sanitize-recover=all',str(cpp),'-o',str(exe)],check=True)
+                    '-fno-sanitize-recover=all','-I',str(ROOT),str(cpp),'-o',str(exe)],check=True)
     subprocess.run([str(exe)],check=True)

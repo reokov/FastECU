@@ -16,7 +16,9 @@ The optional make must be Subaru if present.
 All three sums are modulo 65536 with target 0x5AA5. Expected start/end
 markers and matching boot/application format words are mandatory. SH7059
 also checks the fixed ASCII calibration ID and mirrored part number. SH7059
-remains inspection-only: no correction or factory transport is enabled.
+checksum correction remains unsupported. The experimental LF6A200A transport
+candidate is admitted only for a complete linked image with a valid existing
+checksum; other SH7059 calibrations remain inspection-only.
 For SH72543R/SH72544R, correction adjusts only the existing final BE16 balance
 word and verifies the result. The arithmetic is shared with the existing
 checksum module. An already valid image is unchanged. The live document is
@@ -68,7 +70,7 @@ python3 tests/test_r17_protocol_binding.py
 
 These compile production C++11 core and extracted adapter/workspace/UI logic
 with UBSan and minimal Qt/I/O/transport doubles. Tests cover profile/identity
-conflicts, invalid markers, both Hitachi sizes, offline-only SH7059, unchanged
+conflicts, invalid markers, all three Hitachi sizes, SH7059 candidate admission, unchanged
 valid images, two-byte correction, independent checksum sums, ambiguous/duplicate
 catalog rows, local save independence, failed/canceled save, document selection,
 manual selection, transport list updates and active-operation guards. They are
@@ -84,5 +86,6 @@ python3 tests/test_hitachi_checksum_profiles.py \
 
 The original profile development used two matching 2 MiB SH72543R images
 with independently confirmed sums of 0x5AA5. R17's new offline tests use
-synthetic images; real SH7059/SH72544R verification and native builds remain
-pending. No real ECU operation was executed.
+synthetic images. The later SH7059 candidate also matched the existing
+checksum profile on complete captured/read reference images. Native builds
+and physical ECU acceptance remain pending.

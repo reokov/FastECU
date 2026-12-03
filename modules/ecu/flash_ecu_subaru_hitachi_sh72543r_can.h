@@ -59,6 +59,7 @@ private:
     bool kernel_alive = false;
     bool read_cleanup_ok = true;
     bool write_in_progress = false;
+    bool sh7059_identity_confirmed = false;
     int read_timeout_ms = 2000;
     int read_pending_ms = 10000;
     bool request_denso_kernel_init = false;
@@ -89,6 +90,7 @@ private:
     void closeEvent(QCloseEvent *event);
 
     int connect_bootloader();
+    int identify_sh7059();
     int read_mem(uint32_t start_addr, uint32_t length);
     int read_image(uint32_t length, QByteArray &image);
     bool send_checked_frame(const QByteArray &request, bool cleanup = false);

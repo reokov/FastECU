@@ -12,7 +12,7 @@ namespace rom_checksum_profile {
 
 // Offline checksum geometry. These profiles must not authorize an ECU operation.
 // SH7254x uses the same range and target as the existing checksum module.
-// SH7059 is an offline profile until its factory transport is contributed.
+// SH7059 transport is an experimental, calibration-limited candidate.
 enum class Algorithm { Hitachi7059, Hitachi7254 };
 struct Profile {
     const char *memmodel;
@@ -170,9 +170,24 @@ inline Result inspect(const Profile &p, const char *data, std::size_t size)
     return {sum == checksumTarget ? State::Pass : State::Fail, sum};
 }
 
+// The currently observed SH7059 factory-access evidence is for one calibration.
+// This check is an admission restriction, not a physical MCU identification.
+inline bool supportedSh7059CalId(const char *id, std::size_t size)
+{
+    return id && size == 8 && std::memcmp(id, "LF6A200A", 8) == 0;
+}
+
+inline bool supportedSh7059Image(const char *data, std::size_t size)
+{
+    const auto &p = profiles[0];
+    return data && size == p.size &&
+           supportedSh7059CalId(data + 0x19040, 8) &&
+           inspect(p, data, size).state == State::Pass;
+}
+
 enum class Correction { Unchanged, Corrected, InvalidLayout, Unsupported, VerificationFailed };
 
-// Only the existing SH7254x correction is supported. SH7059 stays inspect-only.
+// Only the existing SH7254x correction is supported. SH7059 requires an already valid checksum for Write.
 // A failed correction must leave the buffer unchanged.
 inline Correction correct(const Profile &p, char *data, std::size_t size)
 {
@@ -203,10 +218,6 @@ enum class Registration { Available, Missing, Conflict, OfflineOnly };
 
 inline Registration registration(const Profile &p, const std::vector<ProtocolEntry> &entries)
 {
-    // The current upstream does not contain a Hitachi SH7059 dispatcher.
-    // A user-added config row alone cannot enable that transport.
-    if (p.algorithm == Algorithm::Hitachi7059)
-        return Registration::OfflineOnly;
     bool found = false;
     for (const auto &e : entries) {
         if (e.protocol != p.protocol)
@@ -215,7 +226,8 @@ inline Registration registration(const Profile &p, const std::vector<ProtocolEnt
             return Registration::Conflict;
         found = true;
     }
-    return found ? Registration::Available : Registration::Missing;
+    return found ? Registration::Available :
+        p.algorithm == Algorithm::Hitachi7059 ? Registration::OfflineOnly : Registration::Missing;
 }
 
 } // namespace rom_checksum_profile

@@ -1,5 +1,6 @@
 #include "flash_ecu_subaru_hitachi_sh72543r_can.h"
 #include "hitachi_sh7254r_reply.h"
+#include "rom_checksum_profile.h"
 #include "../page_write_retry.h"
 #include "serial_port_actions.h"
 #include <QScopedValueRollback>
@@ -52,11 +53,26 @@ void FlashEcuSubaruHitachiSH72543rCan::run()
             break;
         mcu_type_index++;
     }
+    const bool sh7059 = mcu_type_string == "SH7059_HITACHI";
     if (!flashdevices[mcu_type_index].name ||
-        (mcu_type_string != "SH72543R" && mcu_type_string != "SH72544R"))
+        (mcu_type_string != "SH72543R" && mcu_type_string != "SH72544R" && !sh7059) ||
+        (sh7059 != (ecuCalDef->FlashMethod == "sub_ecu_hitachi_sh7059_can")))
     {
         emit LOG_E("Unsupported Hitachi memory model", true, true);
         return;
+    }
+    if (sh7059 && cmd_type == "write")
+    {
+        if (!rom_checksum_profile::supportedSh7059Image(ecuCalDef->FullRomData.constData(),
+                std::size_t(ecuCalDef->FullRomData.size())))
+        {
+            emit LOG_E("SH7059 requires a complete, checksum-valid LF6A200A image. Write cancelled.", true, true);
+            return;
+        }
+        if (QMessageBox::question(this, tr("Experimental Hitachi SH7059"),
+            tr("This LF6A200A write path is not yet hardware-validated. Use only a controlled bench, after a successful Read and backup, with a known compatible image and recovery provision. Continue?"),
+            QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes)
+            return;
     }
     QString mcu_name = flashdevices[mcu_type_index].name;
     emit LOG_D("MCU type: " + mcu_name + " " + mcu_type_string + " and index: " + QString::number(mcu_type_index), true, true);
@@ -217,6 +233,11 @@ int FlashEcuSubaruHitachiSH72543rCan::connect_bootloader()
         emit LOG_I("ERROR: Serial port is not open.", true, true);
         return STATUS_ERROR;
     }
+
+    // The experimental SH7059 candidate uses normal identified access only.
+    // In particular, do not probe or start the existing SH7254R recovery path.
+    if (flashdevices[mcu_type_index].romsize == 0x180000)
+        return identify_sh7059();
 
     /*
      * The probe is the write's RequestDownload (34 04 33 + window), not B7. The ECU is in one of three states:
@@ -456,6 +477,32 @@ int FlashEcuSubaruHitachiSH72543rCan::connect_bootloader()
  *
  * @return success
  */
+int FlashEcuSubaruHitachiSH72543rCan::identify_sh7059()
+{
+    sh7059_identity_confirmed = false;
+    QByteArray response;
+    if (!read_exchange(QByteArray::fromHex("000007E00904"), response,
+                       0x09, {0x49, 0x04, 0x01}, 23) ||
+        !rom_checksum_profile::supportedSh7059CalId(response.constData() + 7, 8))
+    {
+        emit LOG_E("SH7059 calibration not supported or not identified. Operation cancelled.", true, true);
+        return STATUS_ERROR;
+    }
+    // Require a valid ECU identification response as well; this remains a
+    // calibration-limited candidate, not independent silicon identification.
+    if (!read_exchange(QByteArray::fromHex("000007E0AA"), response,
+                       0xAA, {0xEA}) || response.size() < 13)
+    {
+        emit LOG_E("SH7059 ECU identification failed. Operation cancelled.", true, true);
+        return STATUS_ERROR;
+    }
+    sh7059_identity_confirmed = true;
+    if (cmd_type == "read")
+        ecuCalDef->RomId = QString("LF6A200A_") + QString::fromLatin1(response.mid(8, 5).toHex().toUpper()) + "_";
+    emit LOG_I("SH7059 LF6A200A identification confirmed; physical flash size is not independently verified.", true, true);
+    return STATUS_SUCCESS;
+}
+
 bool FlashEcuSubaruHitachiSH72543rCan::send_checked_frame(const QByteArray &request, bool cleanup)
 {
     if ((!cleanup && kill_process) || !serial->is_serial_port_open())
@@ -511,7 +558,8 @@ int FlashEcuSubaruHitachiSH72543rCan::read_mem(uint32_t start_addr, uint32_t len
     const auto &device = flashdevices[mcu_type_index];
     const uint32_t pagesize = 0x400;
     if (kill_process || kernel_alive || start_addr != 0 || length != device.romsize ||
-        (length != 0x200000 && length != 0x280000) || length % pagesize)
+        (length != 0x180000 && length != 0x200000 && length != 0x280000) ||
+        (length == 0x180000 && !sh7059_identity_confirmed) || length % pagesize)
     {
         emit LOG_E("Invalid or unavailable Hitachi ROM read geometry.", true, true);
         return STATUS_ERROR;
@@ -523,6 +571,11 @@ int FlashEcuSubaruHitachiSH72543rCan::read_mem(uint32_t start_addr, uint32_t len
     if (status != STATUS_SUCCESS || kill_process)
         return STATUS_ERROR;
 
+    if (length == 0x180000 && !rom_checksum_profile::supportedSh7059CalId(image.constData() + 0x19040, 8))
+    {
+        emit LOG_E("SH7059 readback calibration does not match the identified target.", true, true);
+        return STATUS_ERROR;
+    }
     ecuCalDef->FullRomData = image;
     emit LOG_I("Selected ROM range read completely.", true, true);
     return STATUS_SUCCESS;
@@ -594,6 +647,13 @@ int FlashEcuSubaruHitachiSH72543rCan::write_mem()
     QString filename;
 
     filedata = ecuCalDef->FullRomData;
+    if (flashdevices[mcu_type_index].romsize == 0x180000 &&
+        (!sh7059_identity_confirmed || kernel_alive ||
+         !rom_checksum_profile::supportedSh7059Image(filedata.constData(), std::size_t(filedata.size()))))
+    {
+        emit LOG_E("SH7059 image or target not admitted; nothing erased.", true, true);
+        return STATUS_ERROR;
+    }
 
     // Refuse to start (before anything is erased) if the image does not cover every flashed block of the
     // memory model. Otherwise the transfer loop would read past the end of the image, e.g. a 2 MB file
@@ -629,6 +689,11 @@ int FlashEcuSubaruHitachiSH72543rCan::write_mem()
 
     //encrypt the data
     filedata = encrypt_payload(filedata, filedata.length());
+    if (static_cast<uint32_t>(filedata.length()) != flashdevices[mcu_type_index].romsize)
+    {
+        emit LOG_E("Payload transformation returned an unexpected length; nothing erased.", true, true);
+        return STATUS_ERROR;
+    }
 
     for (int i = 0; i < filedata.length(); i++)
     {
@@ -762,6 +827,9 @@ int FlashEcuSubaruHitachiSH72543rCan::reflash_block(const uint8_t *newdata, cons
         {
             PageWriteRetry::Options o;
             o.sid = 0xB6;
+            // SH7059 retransmission safety is not established by the captures.
+            // Stop on an uncertain acknowledgement instead of replaying a page.
+            if (fdt->romsize == 0x180000) o.attempts = 1;
             o.address = blockaddr;
             o.answer_ms = serial_read_timeout;
             o.unit = "ECU";
@@ -926,8 +994,15 @@ int FlashEcuSubaruHitachiSH72543rCan::erase_mem()
     if (kill_process || !serial->is_serial_port_open())
         return STATUS_ERROR;
 
+    if (flashdevices[mcu_type_index].romsize == 0x180000 &&
+        (!sh7059_identity_confirmed || kernel_alive))
+    {
+        emit LOG_E("SH7059 requires identified normal access; nothing erased.", true, true);
+        return STATUS_ERROR;
+    }
+
     // Preserve the existing normal programming access sequence. Every required
-    // step must now succeed for either memory model before erase is allowed.
+    // step must succeed before erase is allowed.
     if (!kernel_alive)
     {
         if (programming_exchange(QByteArray::fromHex("000007E01043"), received,

@@ -25,12 +25,13 @@ root = ET.parse(ROOT / 'config/protocols.cfg').getroot()
 protocols = {p.get('name'): p for p in root.findall('./protocols/protocol')}
 vehicles = root.findall('./car_models/car_model')
 for model, protocol, mcu, size, start in profiles:
-    if model == 'SH7059':
-        # There must not be a claim of factory transport support in this PR.
-        assert protocol not in protocols
-        continue
     assert protocols[protocol].findtext('mcu') == mcu
-    assert protocols[protocol].findtext('checksum') == 'yes'
+    assert protocols[protocol].findtext('checksum') == ('prewrite' if model == 'SH7059' else 'yes')
+    if model == 'SH7059':
+        assert protocols[protocol].findtext('read') == 'yes'
+        assert protocols[protocol].findtext('write') == 'yes'
+        assert protocols[protocol].findtext('test_write') == 'no'
+        assert protocols[protocol].findtext('cal_id_addr') == '0x19040'
     assert any(v.findtext('protocol') == protocol for v in vehicles)
 
 source = (ROOT / 'file_actions.cpp').read_text()
@@ -98,7 +99,7 @@ static void core(){
             check((resolve("subaru",generic,p.memmodel,q.protocol,p.size)==&p)==(&p==&q));
             check((resolve("subaru",generic,p.memmodel,"",q.size)==&p)==(&p==&q));
         }
-        if(p.algorithm!=Algorithm::Hitachi7059){bool geometry=false;for(const auto &d:flashdevices)if(d.name&&std::string(d.name)==p.mcu&&d.romsize==p.size)geometry=true;check(geometry);}
+        {bool geometry=false;for(const auto &d:flashdevices)if(d.name&&std::string(d.name)==p.mcu&&d.romsize==p.size)geometry=true;check(geometry);}
         auto a=image(p);const auto before=a;
         check(correct(p,&a[0],a.size())==Correction::Unchanged&&a==before);
         a[p.start+0x100]^=1;const auto modified=a;
@@ -122,13 +123,11 @@ static void core(){
         check(inspect(p,nullptr,p.size).state==State::InvalidLayout);
         check(inspect(p,a.data(),0).state==State::InvalidLayout);
         const ProtocolEntry correct{p.protocol,"subaru",p.mcu,"yes"};
-        const auto expected=p.algorithm==Algorithm::Hitachi7059?Registration::OfflineOnly:Registration::Available;
+        const auto expected=Registration::Available;
         check(registration(p,{correct})==expected);check(registration(p,{correct,correct})==expected);
         check(registration(p,{})==(p.algorithm==Algorithm::Hitachi7059?Registration::OfflineOnly:Registration::Missing));
-        if(p.algorithm!=Algorithm::Hitachi7059){
-            for(const auto &bad:{ProtocolEntry{p.protocol,"mitsubishi",p.mcu,"yes"},ProtocolEntry{p.protocol,"subaru","wrong","yes"},ProtocolEntry{p.protocol,"subaru",p.mcu,"no"}})check(registration(p,{correct,bad})==Registration::Conflict);
-            check(registration(p,{{p.protocol,"subaru",p.mcu,"prewrite"}})==Registration::Available);
-        }
+        for(const auto &bad:{ProtocolEntry{p.protocol,"mitsubishi",p.mcu,"yes"},ProtocolEntry{p.protocol,"subaru","wrong","yes"},ProtocolEntry{p.protocol,"subaru",p.mcu,"no"}})check(registration(p,{correct,bad})==Registration::Conflict);
+        check(registration(p,{{p.protocol,"subaru",p.mcu,"prewrite"}})==Registration::Available);
     }
     check(!knownMethod("sub_ecu_denso_sh7059_can_diesel"));check(!knownMethod("subaruhitachi_se"));
     std::cout<<"PASS: "<<count<<" core profile, metadata, bounds, marker, alias and checksum assertions\n";
@@ -216,7 +215,8 @@ static void adapterTests(){unsigned prev=count;
         const int row=resolve_document_protocol(cal,cfg);
         check((row<0)==(p.algorithm==Algorithm::Hitachi7059));
         if(row>=0)check(cfg.flash_protocol_protocol_name.value(row)==p.protocol&&cfg.flash_protocol_mcu.value(row)==p.mcu);
-        check(contains(cal.checksumProfileStatus,"offline only")==(&p==&profiles[0]));
+        check(!contains(cal.checksumProfileStatus,"offline only"));
+        check(contains(cal.checksumProfileStatus,"Write not admitted")==(&p==&profiles[0]));
         cal=document(p);cal.RomInfo[FileActions::FlashMethod]=p.protocol;inspect_hitachi_checksum_profile(cal,cfg);check(cal.checksumDocumentMethod==p.protocol);
         check(resolve_document_protocol(cal,cfg)==row);
         // Both XML formats must choose the same profile, not first/last alias.
@@ -232,7 +232,7 @@ static void adapterTests(){unsigned prev=count;
         cal=document(p);cal.use_ecuflash_definition=false;inspect_hitachi_checksum_profile(cal,cfg);check(contains(cal.checksumProfileStatus,"no linked definition"));check(cal.RomInfo[FileActions::FlashMethod]=="subaruhitachi");
         cal=document(p);cal.RomInfo[FileActions::FlashMethod]="subarucand";cal.checksumProfileStatus="stale";inspect_hitachi_checksum_profile(cal,cfg);check(cal.checksumProfileStatus.empty());check(cal.RomInfo[FileActions::FlashMethod]=="subarucand");
         cal=document(p);inspect_hitachi_checksum_profile(cal,{});check(contains(cal.checksumProfileStatus,p.algorithm==Algorithm::Hitachi7059?"offline only":"protocol not registered"));
-        if(p.algorithm!=Algorithm::Hitachi7059){auto bad=cfg;entry(bad,p.protocol,"", "Subaru",p.mcu,"no");cal=document(p);inspect_hitachi_checksum_profile(cal,bad);check(contains(cal.checksumProfileStatus,"protocol metadata conflict"));check(resolve_document_protocol(cal,bad)<0);}
+        {auto bad=cfg;entry(bad,p.protocol,"", "Subaru",p.mcu,"no");cal=document(p);inspect_hitachi_checksum_profile(cal,bad);check(contains(cal.checksumProfileStatus,"protocol metadata conflict"));check(resolve_document_protocol(cal,bad)<0);}
     }
     // Catalog resolution and legacy dispatch must not borrow the selected transport.
     FileActions fa;fa.ConfigValuesStruct=cfg;
@@ -255,6 +255,32 @@ static void adapterTests(){unsigned prev=count;
     auto offline=document(profiles[0]);inspect_hitachi_checksum_profile(offline,config);check(fa.document_protocol_index(offline)<0);check(!fa.document_manual_protocol_allowed(offline,rowA));
     check(fa.checksum_document(offline));offline.FullRomData.bytes[0x8100]^=1;const auto offBytes=offline.FullRomData.bytes;
     QMessageBox::answer=QMessageBox::Cancel;check(!fa.checksum_document(offline)&&offline.FullRomData.bytes==offBytes);
+    // A supported synthetic LF6A200A image must have valid identity and checksum;
+    // a valid checksum for a different calibration is insufficient.
+    auto candidate=document(profiles[0]);
+    candidate.RomId="LF6A200A";
+    candidate.RomInfo[FileActions::XmlId]="LF6A200A";
+    candidate.RomInfo[FileActions::InternalIdAddress]="19040";
+    candidate.RomInfo[FileActions::InternalIdString]="LF6A200A";
+    auto &candidateBytes=candidate.FullRomData.bytes;
+    candidateBytes.replace(0x19040,8,"LF6A200A");
+    put(candidateBytes,candidateBytes.size()-2,0);
+    put(candidateBytes,candidateBytes.size()-2,std::uint16_t(checksumTarget-independent(candidateBytes,profiles[0].start)));
+    inspect_hitachi_checksum_profile(candidate,config);
+    const int rowC=fa.document_protocol_index(candidate);
+    check(rowC>=0&&config.flash_protocol_protocol_name.value(rowC)==profiles[0].protocol);
+    check(contains(candidate.checksumProfileStatus,"experimental LF6A200A"));
+    config.flash_protocol_selected_protocol_name=profiles[0].protocol;
+    config.flash_protocol_selected_mcu=profiles[0].mcu;
+    const auto candidateBefore=candidateBytes;
+    check(fa.checksum_correction(&candidate)==&candidate&&candidateBytes==candidateBefore);
+    candidateBytes[0x8100]^=1;const auto invalidCandidate=candidateBytes;
+    check(fa.document_protocol_index(candidate)<0);
+    check(!fa.checksum_correction(&candidate)&&candidateBytes==invalidCandidate);
+    candidateBytes=candidateBefore;
+    check(!supportedSh7059Image(nullptr,profiles[0].size));
+    check(!supportedSh7059Image(candidateBytes.data(),candidateBytes.size()-1));
+    check(supportedSh7059Image(candidateBytes.data(),candidateBytes.size()));
     auto unknown=Cal{};unknown.use_ecuflash_definition=false;inspect_hitachi_checksum_profile(unknown,config);check(fa.document_protocol_index(unknown)<0);check(!fa.checksum_document(unknown));check(fa.document_manual_protocol_allowed(unknown,rowA));
     // Synthetic legacy catalog: duplicate identical vehicle rows, exact names,
     // a size-disambiguated alias, and a same-size ambiguous transport alias.

@@ -76,7 +76,8 @@ struct flashblock {uint32_t start,len;};
 struct flashdev_t {uint32_t romsize,numblocks;const flashblock *fblocks;};
 static const flashblock blocks2[]={{0,0x6000},{0x6000,0x1FA000}};
 static const flashblock blocks25[]={{0,0x6000},{0x6000,0x27A000}};
-static const flashdev_t flashdevices[]={{0x200000,2,blocks2},{0x280000,2,blocks25}};
+static const flashblock blocks15[]={{0,0x8000},{0x8000,0x178000}};
+static const flashdev_t flashdevices[]={{0x200000,2,blocks2},{0x280000,2,blocks25},{0x180000,2,blocks15}};
 static QByteArray reply(const char *hex){return QByteArray::fromHex(hex);}
 struct QCloseEvent {bool ignored=false;void ignore(){ignored=true;}};
 struct FakeSerial {
@@ -111,6 +112,9 @@ struct FakeSerial {
         if(sid==0x34){
             assert(f.size()==13);
             uint32_t len=(uint32_t(uint8_t(f.at(10)))<<16)|(uint32_t(uint8_t(f.at(11)))<<8)|uint8_t(f.at(12));
+            if(model==2){
+                assert(len==0x178000 && uint8_t(f.at(7))==0 && uint8_t(f.at(8))==0x80 && uint8_t(f.at(9))==0);
+            }
             if(model==0&&len==0x27A000){
                 if(fault==WindowInvalid)return reply("000007E87F34");
                 if(fault==LargerPendingAccepted&&perRequest==1)return reply("000007E87F3478");
@@ -142,7 +146,7 @@ struct FakeSerial {
 };
 struct FlashEcuSubaruHitachiSH72543rCan {
     FakeSerial port;FakeSerial *serial=&port;
-    bool kill_process=false,kernel_alive=false,write_in_progress=false;
+    bool kill_process=false,kernel_alive=false,write_in_progress=false,sh7059_identity_confirmed=false;
     int mcu_type_index=0,serial_read_timeout=2000,warnings=0;
     uint32_t flashbytescount=0x200,flashbytesindex=0;
     FlashEcuSubaruHitachiSH72543rCan(){clockMs=0;}
@@ -238,6 +242,35 @@ int main(){
             clockMs+=ms;assert(index<frames.size());return frames[index++];
         },o,nullptr);
         assert(result.isEmpty()&&sends==2&&index==frames.size());++n;
+    }
+    {
+        FlashEcuSubaruHitachiSH72543rCan d;d.mcu_type_index=2;d.port.model=2;
+        assert(d.erase_mem()==STATUS_ERROR&&d.port.sent.empty());
+        d.sh7059_identity_confirmed=true;d.kernel_alive=true;
+        assert(d.erase_mem()==STATUS_ERROR&&d.port.sent.empty());++n;
+    }
+    for(auto fault:{FakeSerial::None,FakeSerial::SessionDenied,FakeSerial::ShortSeed,FakeSerial::KeyDenied,FakeSerial::JumpDenied,FakeSerial::WindowDenied}){
+        FlashEcuSubaruHitachiSH72543rCan d;d.mcu_type_index=2;d.port.model=2;d.sh7059_identity_confirmed=true;d.port.fault=fault;
+        assert(d.erase_mem()==(fault==FakeSerial::None?STATUS_SUCCESS:STATUS_ERROR));
+        assert(d.port.count(0x31)==(fault==FakeSerial::None?1:0));++n;
+    }
+    {
+        FlashEcuSubaruHitachiSH72543rCan d;d.mcu_type_index=2;d.port.model=2;
+        const auto &m=flashdevices[2];std::vector<uint8_t> data(m.romsize,0xA5);
+        d.flashbytescount=m.fblocks[1].len;
+        assert(d.reflash_block(data.data(),&m,1)==STATUS_SUCCESS);
+        assert(d.port.count(0xB6)==6016&&d.port.count(0x37)==1&&d.port.count(0x31)==1&&d.progress==100);
+        for(int i=0;i<6016;++i){const auto &f=d.port.sent[i];
+            uint32_t address=(uint32_t(uint8_t(f.at(5)))<<16)|(uint32_t(uint8_t(f.at(6)))<<8)|uint8_t(f.at(7));
+            assert(address==0x8000+uint32_t(i)*256 && uint8_t(f.at(4))==0xB6);
+            if(i)assert(d.port.sendTimes[i]-d.port.pageAckTimes[i-1]>=7);
+        }++n;
+    }
+    for(auto fault:{FakeSerial::PageTimeout,FakeSerial::PageForeign,FakeSerial::PageSendFailed}){
+        FlashEcuSubaruHitachiSH72543rCan d;d.mcu_type_index=2;d.port.model=2;d.port.fault=fault;
+        const auto &m=flashdevices[2];std::vector<uint8_t> data(m.romsize,0xA5);
+        assert(d.reflash_block(data.data(),&m,1)==STATUS_ERROR);
+        assert(d.port.count(0xB6)==1&&d.port.count(0x37)==0&&d.progress!=100);++n;
     }
     // Existing callers without a sendFailed hook retain their retry behavior.
     {

@@ -9,11 +9,12 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 source = (ROOT / 'modules/ecu/flash_ecu_subaru_hitachi_sh72543r_can.cpp').read_text()
-start = source.index('bool FlashEcuSubaruHitachiSH72543rCan::send_checked_frame(')
+start = source.index('int FlashEcuSubaruHitachiSH72543rCan::identify_sh7059(')
 end = source.find('/*\n * Write memory', start)
 methods = source[start:end if end >= 0 else len(source)]
 STUB = r'''
 #include "modules/ecu/hitachi_sh7254r_reply.h"
+#include "rom_checksum_profile.h"
 #include <cassert>
 #include <cstdlib>
 #include <iostream>
@@ -31,6 +32,12 @@ struct QByteArray {
         return a;
     }
     int size() const { return int(b.size()); }
+    const char *constData() const { return b.data(); }
+    QByteArray toHex() const {
+        static const char digits[]="0123456789ABCDEF";
+        QByteArray a; for(unsigned char c:b){a.b+=digits[c>>4];a.b+=digits[c&15];}return a;
+    }
+    QByteArray toUpper() const { return *this; }
     char at(int i) const { return b.at(i); }
     char &operator[](int i) { return b.at(i); }
     QByteArray mid(int from, int count=-1) const { return {b.substr(from,count<0?std::string::npos:size_t(count))}; }
@@ -38,7 +45,11 @@ struct QByteArray {
     void reserve(int n) { b.reserve(n); }
 };
 struct QString {
+    QString()=default;
     QString(const char *) {}
+    static QString fromLatin1(const QByteArray &){return {};}
+    friend QString operator+(const QString&,const QString&){return {};}
+    bool operator==(const char *v) const {return std::string(v)=="read";}
     template<class... T> QString arg(T...) const { return *this; }
 };
 static char QLatin1Char(char c) { return c; }
@@ -50,13 +61,14 @@ struct QElapsedTimer {
     int64_t restart() { auto e=elapsed(); start(); return e; }
 };
 struct Device { uint32_t romsize; };
-static const Device flashdevices[]={{0x200000},{0x280000}};
-struct Cal { QByteArray FullRomData; };
+static const Device flashdevices[]={{0x200000},{0x280000},{0x180000}};
+struct Cal { QByteArray FullRomData; QString RomId; };
 static QByteArray reply(const char *hex) { return QByteArray::fromHex(hex); }
 struct FakeSerial {
     enum Fault { None, SessionDenied, ShortSeed, KeyDenied, ShortPage, LongPage,
                  WrongService, ForeignOnly, SendFailure, CancelRead, CleanupTimeout,
-                 Pending, ForeignThenGood } fault=None;
+                 Pending, ForeignThenGood, WrongCalId, ShortCalId, BadEcuId, WrongReadbackId } fault=None;
+    bool sh7059=false;
     bool direct=true, open=true;
     bool *cancel=nullptr;
     std::vector<QByteArray> sent;
@@ -74,6 +86,13 @@ struct FakeSerial {
         assert(!sent.empty()); ++reads; ++perRequest; clockMs+=10;
         const auto &f=sent.back();
         const auto service=uint8_t(f.at(4));
+        if (service==0x09) {
+            QByteArray id=reply("000007E8490401");
+            id.b+=fault==WrongCalId?"TEST1234":"LF6A200A";
+            if(fault!=ShortCalId)id.b+=std::string(8,'\0');
+            return id;
+        }
+        if(service==0xAA)return fault==BadEcuId?reply("000007E8EA"):reply("000007E8EA0000000102030405");
         if (service==0x10) {
             if (uint8_t(f.at(5))==1) {
                 if (fault==CleanupTimeout) { clockMs+=ms; return {}; }
@@ -101,6 +120,7 @@ struct FakeSerial {
         if (fault==CancelRead && addr==0x400) *cancel=true;
         QByteArray result=reply("000007E863");
         result.b+=std::string(0x400,char(pageReads&0xFF));
+        if(sh7059 && addr==0x19000 && fault!=WrongReadbackId)result.b.replace(5+0x40,8,"LF6A200A");
         ++pageReads;
         if (addr==0x400) {
             if (fault==ShortPage) result.b.pop_back();
@@ -113,6 +133,8 @@ struct FakeSerial {
 struct FlashEcuSubaruHitachiSH72543rCan {
     Cal cal; Cal *ecuCalDef=&cal; FakeSerial port; FakeSerial *serial=&port;
     bool kill_process=false, kernel_alive=false, read_cleanup_ok=true, cancelAtEnd=false;
+    bool sh7059_identity_confirmed=false;
+    QString cmd_type="read";
     int mcu_type_index=0, read_timeout_ms=2000, read_pending_ms=10000;
     int progress=0, warnings=0, seedCalls=0;
     FlashEcuSubaruHitachiSH72543rCan() { clockMs=0; port.cancel=&kill_process; }
@@ -125,6 +147,7 @@ struct FlashEcuSubaruHitachiSH72543rCan {
     bool send_checked_frame(const QByteArray &,bool=false);
     bool read_exchange(const QByteArray &,QByteArray &,uint8_t,std::initializer_list<uint8_t>,int=0,int=0,bool=false);
     bool finish_read_session();
+    int identify_sh7059();
     int read_mem(uint32_t,uint32_t);
     int read_image(uint32_t,QByteArray &);
 };
@@ -175,6 +198,27 @@ int main() {
         d.kernel_alive=mode==0; d.kill_process=mode==1;
         assert(d.read_mem(mode==2?1:0,mode==3?0x280000:0x200000)==STATUS_ERROR);
         assert(d.port.sent.empty() && d.cal.FullRomData.size()==0); ++n;
+    }
+    {
+        FlashEcuSubaruHitachiSH72543rCan d;d.mcu_type_index=2;d.port.sh7059=true;
+        assert(d.identify_sh7059()==STATUS_SUCCESS&&d.sh7059_identity_confirmed);
+        assert(d.read_mem(0,0x180000)==STATUS_SUCCESS&&d.cal.FullRomData.size()==0x180000);
+        assert(d.port.pageReads==1536&&d.port.sent.size()==1542&&cleanup(d));
+        assert(d.cal.FullRomData.b.substr(0x19040,8)=="LF6A200A");++n;
+    }
+    for(auto fault:{FakeSerial::WrongCalId,FakeSerial::ShortCalId,FakeSerial::BadEcuId}){
+        FlashEcuSubaruHitachiSH72543rCan d;d.mcu_type_index=2;d.port.fault=fault;
+        assert(d.identify_sh7059()==STATUS_ERROR&&!d.sh7059_identity_confirmed&&d.port.pageReads==0);
+        assert(d.read_mem(0,0x180000)==STATUS_ERROR&&d.cal.FullRomData.size()==0);++n;
+    }
+    {
+        FlashEcuSubaruHitachiSH72543rCan d;d.mcu_type_index=2;
+        assert(d.read_mem(0,0x180000)==STATUS_ERROR&&d.port.sent.empty());++n;
+    }
+    for(auto fault:{FakeSerial::WrongReadbackId,FakeSerial::ShortPage,FakeSerial::KeyDenied}){
+        FlashEcuSubaruHitachiSH72543rCan d;d.mcu_type_index=2;d.port.sh7059=true;d.port.fault=fault;
+        assert(d.identify_sh7059()==STATUS_SUCCESS);
+        assert(d.read_mem(0,0x180000)==STATUS_ERROR&&d.cal.FullRomData.size()==0&&cleanup(d));++n;
     }
     std::cout << "PASS " << n << " Hitachi production read transaction scenarios\n";
 }
