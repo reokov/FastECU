@@ -867,13 +867,14 @@ QByteArray SerialPortActionsDirect::set_error()
 
 QByteArray SerialPortActionsDirect::read_serial_obd_data(uint16_t timeout)
 {
+    last_receive_error = false;
     QByteArray received;
 
     if (is_serial_port_open())
     {
         if (use_openport2_adapter)
         {
-            received = read_j2534_data(timeout);
+            received = read_past_response_pending(read_j2534_data(timeout), timeout);
             return received;
         }
 
@@ -910,8 +911,25 @@ QByteArray SerialPortActionsDirect::read_serial_obd_data(uint16_t timeout)
     return received;
 }
 
+QByteArray SerialPortActionsDirect::read_past_response_pending(QByteArray received, unsigned long timeout)
+{
+    if (raw_iso15765_replies || last_receive_error || !is_iso15765_connection || is_can_connection)
+        return received;
+    QElapsedTimer timer;
+    timer.start();
+    while (received.length() > 6 && (uint8_t)received.at(4) == 0x7F && (uint8_t)received.at(6) == 0x78)
+    {
+        const qint64 left = 10000 - timer.elapsed();
+        if (left <= 0)
+            break;
+        received = read_j2534_data((unsigned long)qMin<qint64>(left, qMax<qint64>((qint64)timeout, 5000)));
+    }
+    return received;
+}
+
 QByteArray SerialPortActionsDirect::read_serial_data(uint16_t timeout)
 {
+    last_receive_error = false;
     QByteArray received;
     QByteArray req_bytes;
     uint32_t msglen = 0;
@@ -920,7 +938,7 @@ QByteArray SerialPortActionsDirect::read_serial_data(uint16_t timeout)
     {
         if (use_openport2_adapter)
         {
-            received = read_j2534_data(timeout);
+            received = read_past_response_pending(read_j2534_data(timeout), timeout);
             return received;
         }
 
@@ -1349,7 +1367,10 @@ QByteArray SerialPortActionsDirect::read_j2534_data(unsigned long timeout)
 {
 #if defined(_WIN32)
     if (j2534_read_active)
+    {
+        last_receive_error = true;
         return {};
+    }
     if (responsive_j2534_reads && is_iso15765_connection && !is_can_connection)
     {
         QScopedValueRollback<bool> readGuard(j2534_read_active, true);
@@ -1393,6 +1414,7 @@ QByteArray SerialPortActionsDirect::read_j2534_data(unsigned long timeout)
             betweenReads();
             if (status == STATUS_NOERROR && count > 1)
             {
+                last_receive_error = true;
                 emit LOG_E("J2534 read: invalid message count", true, true);
                 return {};
             }
@@ -1400,6 +1422,7 @@ QByteArray SerialPortActionsDirect::read_j2534_data(unsigned long timeout)
             {
                 if (message.DataSize > sizeof(message.Data))
                 {
+                    last_receive_error = true;
                     emit LOG_E("J2534 read: invalid message size", true, true);
                     return {};
                 }
@@ -1415,6 +1438,7 @@ QByteArray SerialPortActionsDirect::read_j2534_data(unsigned long timeout)
             }
             else if (status != STATUS_NOERROR && status != ERR_TIMEOUT && status != ERR_BUFFER_EMPTY)
             {
+                last_receive_error = true;
                 emit LOG_E("J2534 read error: " + QString::number(status), true, true);
                 return {};
             }
