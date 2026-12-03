@@ -74,9 +74,30 @@ It offers OK/Cancel (default Cancel). The write dialog remains protected
 against close events while the prompt is active. OK records operator
 confirmation; Cancel or dismissal records that ignition OFF was not confirmed.
 Neither response alters the successful programming result or triggers a
-second write. The Finished signal follows the operator response. This is
-manual confirmation, not automatic ignition detection or proof of ECU boot.
-There is no automatic readback, reset, post-write polling or new ECU request.
+second write. The Finished signal follows the operator response and adapter
+release attempt. This is manual confirmation, not automatic ignition
+detection or proof of ECU boot. There is no automatic readback, ECU reset,
+post-write polling or new programming request.
+
+## Operation window
+
+For Hitachi SH7059, SH72543R and SH72544R the Read window stays modal until
+the operator closes it. Read ROM starts the existing read transaction;
+Read ident. independently requests ECU ID, VIN, CAL ID, ECU Desc and CVN
+using read-only diagnostics in the current session. It does not enter a
+programming or security session, or alter the saved image/name. Missing
+or invalid optional responses are logged, and remaining queries are
+stopped if a pending response remains unresolved or a send is refused.
+After a complete Read, the Read ROM button is disabled to preserve the
+image; MainWindow's existing raw-save flow runs after manual Close.
+Stop cancels active Read/identification without closing the log. During
+Write no active-operation close/cancel path is enabled. Success, failure,
+or cancellation do not automatically close the window. Release the
+acquired adapter after each action and before waiting for manual Close;
+a failed release prevents another action in that window. The background
+battery timer is stopped for these modules; voltage is sampled once on
+successful direct acquisition, before ECU exchange. No ECU flash or
+authorization algorithm was changed for this UI revision.
 
 ## Validation
 
@@ -88,6 +109,8 @@ python3 tests/test_hitachi_sh7254r_read.py
 python3 tests/test_hitachi_sh7254r_completion.py
 python3 tests/test_hitachi_sh7254r_write.py
 python3 tests/test_hitachi_sh7254r_finish.py
+python3 tests/test_hitachi_transport_open.py
+python3 tests/test_hitachi_operation_window.py
 ```
 
 Local GCC 14.2.0, warnings as errors and UBSan (including float-cast-overflow
@@ -100,7 +123,11 @@ for the programming test):
 - 33 completion-dialog/result-propagation scenarios PASS, including
   SH7059 image and target admission, configurable mismatch handling and
   CAL ID unavailable with valid ECU ID.
-- Total: 150/150 assertions/scenarios PASS on extracted production methods
+- 8 transport acquisition/send regressions and 17 operation-window /
+  read-only identification scenarios PASS. These cover nonclosing action
+  completion, partial identities, unresolved pending, reentrancy, Stop,
+  preservation of a complete ROM, release failure, and manual Close.
+- Total: 175/175 assertions/scenarios PASS on extracted production methods
   with synthetic Qt/transport doubles. The profile/document adapter suite
   was updated for the new candidate but not run against a complete native
   checkout in this environment.
@@ -120,7 +147,10 @@ also checks the default retry behavior when the optional hook is absent.
    ACK-to-next-request intervals; confirm the 7 ms minimum and absence of
    newly injected services. Confirm the modal ignition prompt is shown only
    after a positive checksum result, never after failed programming; check
-   OK, Cancel, progress and absence of automatic retry.
+   OK, Cancel, progress and absence of automatic retry. Check Read ROM /
+   Read ident. / Stop / Close in the native window; confirm the log remains
+   visible after success/failure, transport is released before Close, and
+   the complete raw image is saved once after Close.
 3. Review exact device reply formats and measured timing from authorized
    hardware traces, including the 2 MiB compatibility probe and the
    existing OBK path. Confirm no unintended requests on failures.

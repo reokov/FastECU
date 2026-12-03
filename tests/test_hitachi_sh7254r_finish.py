@@ -56,6 +56,7 @@ static const flashblock blocks[]={{0,0x100},{0x100,0x100}};
 static const flashblock blocks15[]={{0,0x8000},{0x8000,0x178000}};
 static const flashdev_t flashdevices[]={{"synthetic",0x200,2,blocks},{"no writable block",0x100,1,blocks},{"SH7059_HITACHI",0x180000,2,blocks15}};
 struct QCloseEvent {bool ignored=false;void ignore(){ignored=true;}};
+struct QDialog { static void closeEvent(QCloseEvent*){} };
 struct FlashEcuSubaruHitachiSH72543rCan;
 struct QMessageBox {
     enum {Ok=1, Cancel=2, Yes=4};
@@ -70,7 +71,7 @@ struct FlashEcuSubaruHitachiSH72543rCan {
     bool kill_process=false,kernel_alive=false,write_in_progress=false,read_cleanup_ok=true,sh7059_identity_confirmed=false;
     QByteArray sh7059_cal_id;
     bool require_sh7059_cal_id_match=true;
-    bool shortTransform=false;
+    bool shortTransform=false,operation_active=false;
     bool connectOk=true,eraseOk=true,checksumOk=true,readOk=true;
     int confirmation=QMessageBox::Ok,recovery=QMessageBox::Yes;
     int mcu_type_index=0,connections=0,erases=0,transfers=0,reads=0,ignition=0,infos=0,dialogs=0,finished=0,closes=0,errors=0;
@@ -116,7 +117,7 @@ int main(){
     for(int button:{QMessageBox::Ok,QMessageBox::Cancel}){
         FlashEcuSubaruHitachiSH72543rCan d;d.confirmation=button;
         assert(d.finish(QMessageBox::Ok)==STATUS_SUCCESS);
-        assert(d.erases==1&&d.transfers==1&&d.ignition==1&&d.finished==1&&d.closes==1&&d.errors==0);
+        assert(d.erases==1&&d.transfers==1&&d.ignition==1&&d.finished==0&&d.closes==0&&d.errors==0);
         assert(!d.write_in_progress&&d.offConfirmed==(button==QMessageBox::Ok)&&d.offUnconfirmed==(button==QMessageBox::Cancel));++n;
     }
     for(int failure=0;failure<6;++failure){
@@ -128,7 +129,7 @@ int main(){
         if(failure==4){d.mcu_type_index=1;d.cal.FullRomData.bytes.resize(0x100);}
         if(failure==5)d.cal.FullRomData.bytes.pop_back();
         assert(d.finish(QMessageBox::Ok)==STATUS_ERROR);
-        assert(d.ignition==0&&d.finished==1&&d.dialogs==1&&d.closes==0&&d.errors>0&&!d.write_in_progress);
+        assert(d.ignition==0&&d.finished==0&&d.dialogs==1&&d.closes==0&&d.errors>0&&!d.write_in_progress);
         assert(d.erases==(failure==1||failure==2?1:0));
         assert(d.transfers==(failure==2?1:0));++n;
     }
@@ -138,7 +139,7 @@ int main(){
      assert(d.finish(QMessageBox::Cancel)==STATUS_ERROR&&d.connections==0&&d.erases==0&&d.ignition==0);++n;}
     for(bool cleanup:{true,false}){
         FlashEcuSubaruHitachiSH72543rCan d;d.cmd_type="read";d.read_cleanup_ok=cleanup;
-        assert(d.finish(QMessageBox::Ok)==STATUS_SUCCESS&&d.reads==1&&d.ignition==0&&d.finished==1&&d.closes==1);
+        assert(d.finish(QMessageBox::Ok)==STATUS_SUCCESS&&d.reads==1&&d.ignition==0&&d.finished==0&&d.closes==0);
         assert(d.infos==int(cleanup)&&d.dialogs==int(!cleanup));++n;
     }
     {FlashEcuSubaruHitachiSH72543rCan d;d.cmd_type="read";d.readOk=false;

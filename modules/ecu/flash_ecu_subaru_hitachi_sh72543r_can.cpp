@@ -5,6 +5,7 @@
 #include "serial_port_actions.h"
 #include <QScopedValueRollback>
 #include <QCloseEvent>
+#include <QPushButton>
 
 //QT_CHARTS_USE_NAMESPACE
 
@@ -31,18 +32,26 @@ void FlashEcuSubaruHitachiSH72543rCan::run()
     // Keep cancellation at request boundaries, not in the middle of IPC.
 #if defined(_WIN32)
     SerialPortActions::ResponsiveJ2534Wait responsiveWait(*serial);
-    setWindowModality(Qt::ApplicationModal);
 #endif
+    setWindowModality(Qt::ApplicationModal);
+    ui->stopButton->hide();
+    ui->stopButton->setAutoDefault(false);
+    ui->vBattLabel->setText(tr("Battery: --"));
+    close_button = new QPushButton(tr("Close"), this);
+    close_button->setAutoDefault(false);
+    close_button->setDefault(false);
+    ui->horizontalLayout->insertWidget(0, close_button);
+    connect(close_button, &QPushButton::clicked, this, &QDialog::reject);
     this->show();
 
     if (cmd_type != "read" && cmd_type != "write")
     {
         emit LOG_E("Operation '" + cmd_type + "' is not supported with this flash method", true, true);
         QMessageBox::warning(this, tr("ECU Operation"), "Operation '" + cmd_type + "' is not supported with this flash method!");
+        if (!kill_process) exec();
         return;
     }
 
-    int result = STATUS_ERROR;
     set_progressbar_value(0);
 
     mcu_type_string = ecuCalDef->McuType;
@@ -60,6 +69,7 @@ void FlashEcuSubaruHitachiSH72543rCan::run()
         (sh7059 != (ecuCalDef->FlashMethod == "sub_ecu_hitachi_sh7059_can")))
     {
         emit LOG_E("Unsupported Hitachi memory model", true, true);
+        if (!kill_process) exec();
         return;
     }
     if (sh7059 && cmd_type == "write")
@@ -68,12 +78,17 @@ void FlashEcuSubaruHitachiSH72543rCan::run()
                 std::size_t(ecuCalDef->FullRomData.size())))
         {
             emit LOG_E("SH7059 requires a complete, checksum-valid ROM image. Write cancelled.", true, true);
+            if (!kill_process) exec();
             return;
         }
         if (QMessageBox::question(this, tr("Experimental Hitachi SH7059"),
             tr("This SH7059 write path is not yet hardware-validated. Use only a controlled bench, after a successful Read and backup, with a known compatible image and recovery provision. Continue?"),
             QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes)
+        {
+            emit LOG_D("Operation canceled", true, true);
+            if (!kill_process) exec();
             return;
+        }
     }
     QString mcu_name = flashdevices[mcu_type_index].name;
     emit LOG_D("MCU type: " + mcu_name + " " + mcu_type_string + " and index: " + QString::number(mcu_type_index), true, true);
@@ -104,15 +119,44 @@ void FlashEcuSubaruHitachiSH72543rCan::run()
         emit LOG_W("Legacy Linux OpenPort transport cannot confirm adapter-level send status.", true, true);
 #endif
 
-    // Set serial port
-    serial->set_is_iso14230_connection(false);
-    serial->set_add_iso14230_header(false);
-    serial->set_is_can_connection(false);
-    serial->set_is_iso15765_connection(true);
-    serial->set_is_29_bit_id(false);
-    serial->set_can_speed("500000");
-    serial->set_iso15765_source_address(0x7E0);
-    serial->set_iso15765_destination_address(0x7E8);
+    if (cmd_type == "read")
+    {
+        read_button = new QPushButton(tr("Read ROM"), this);
+        ident_button = new QPushButton(tr("Read ident."), this);
+        for (auto *button : {read_button, ident_button})
+        {
+            button->setAutoDefault(false);
+            button->setDefault(false);
+        }
+        ui->horizontalLayout->insertWidget(0, read_button);
+        ui->horizontalLayout->insertWidget(1, ident_button);
+        connect(read_button, &QPushButton::clicked, this, [this] { run_action(false); });
+        connect(ident_button, &QPushButton::clicked, this, [this] { run_action(true); });
+        emit LOG_I("Turn ignition ON, then select an operation.", true, true);
+    }
+    set_operation_busy(false);
+    if (cmd_type == "write" && !kill_process)
+        run_action(false);
+    // The operation object is stack-owned by MainWindow. Keep it alive until
+    // the operator explicitly closes the log; never close on completion.
+    if (!kill_process)
+        exec();
+}
+
+bool FlashEcuSubaruHitachiSH72543rCan::open_connection()
+{
+    const bool configured = serial->set_is_iso14230_connection(false) &&
+        serial->set_add_iso14230_header(false) && serial->set_add_ssm_header(false) &&
+        serial->set_add_iso9141_header(false) && serial->set_is_can_connection(false) &&
+        serial->set_is_iso15765_connection(true) && serial->set_is_29_bit_id(false) &&
+        serial->set_can_speed("500000") && serial->set_iso15765_source_address(0x7E0) &&
+        serial->set_iso15765_destination_address(0x7E8);
+    if (!configured)
+    {
+        emit LOG_E("Cannot configure Hitachi ISO15765 transport.", true, true);
+        return false;
+    }
+    serial->set_read_vbatt(false);
     // Checked sends require the device/channel state recorded by checked
     // acquisition. Legacy open_serial_port() does not set these flags.
     QString transportError;
@@ -130,17 +174,158 @@ void FlashEcuSubaruHitachiSH72543rCan::run()
     {
         const QString message = tr("Cannot open Hitachi transport: ") + transportError;
         emit LOG_E(message, true, true);
-        emit external_logger("Finished");
         QMessageBox::warning(this, tr("ECU Operation"), message);
-        this->close();
-        return;
+        return false;
     }
+    return true;
+}
 
-    int ret = QMessageBox::warning(this, tr("Connecting to ECU"),
-                                   tr("Turn ignition ON and press OK to start initializing connection to ECU"),
-                                   QMessageBox::Ok | QMessageBox::Cancel,
-                                   QMessageBox::Ok);
+void FlashEcuSubaruHitachiSH72543rCan::close_connection()
+{
+    const bool released = serial->isDirectConnection()
+        ? serial->release_serial_port_checked()
+        : serial->reset_connection() && !serial->is_serial_port_open();
+    if (!released)
+    {
+        transport_unusable = true;
+        emit LOG_E("Hitachi transport release failed. Close the window and resolve the adapter error before another operation.", true, true);
+    }
+}
 
+void FlashEcuSubaruHitachiSH72543rCan::set_operation_busy(bool busy)
+{
+    operation_active = busy;
+    if (read_button)
+        read_button->setEnabled(!busy && !transport_unusable && ecuCalDef->FullRomData.isEmpty());
+    if (ident_button)
+        ident_button->setEnabled(!busy && !transport_unusable);
+    close_button->setEnabled(!busy);
+    ui->stopButton->setText(tr("Stop"));
+    ui->stopButton->setEnabled(busy && cmd_type == "read");
+    ui->stopButton->setVisible(busy && cmd_type == "read");
+}
+
+void FlashEcuSubaruHitachiSH72543rCan::run_action(bool identify)
+{
+    if (operation_active || transport_unusable || (identify && cmd_type != "read") ||
+        (!identify && cmd_type == "read" && !ecuCalDef->FullRomData.isEmpty()))
+        return;
+    kill_process = false;
+    kernel_alive = false;
+    sh7059_identity_confirmed = false;
+    sh7059_cal_id.clear();
+    read_cleanup_ok = true;
+    set_operation_busy(true);
+    if (!identify)
+        set_progressbar_value(0);
+    if (!kill_process && open_connection())
+    {
+        // Sample voltage once before any ECU exchange; no background poll
+        // may compete with the operation or the retained log window.
+        if (!kill_process && serial->isDirectConnection() &&
+            serial->get_use_openport2_adapter() && !serial->get_is_comm_busy())
+        {
+            const auto millivolts = serial->read_vbatt();
+            ui->vBattLabel->setText(millivolts > 1000
+                ? QString("Battery: %1 V").arg(millivolts / 1000.0, 0, 'f', 3)
+                : tr("Battery: --"));
+        }
+        if (!kill_process)
+        {
+            if (identify)
+                read_identifiers();
+            else
+            {
+                const int ret = cmd_type == "write"
+                    ? QMessageBox::warning(this, tr("Connecting to ECU"),
+                        tr("Turn ignition ON and press OK to start initializing connection to ECU"),
+                        QMessageBox::Ok | QMessageBox::Cancel, QMessageBox::Ok)
+                    : QMessageBox::Ok;
+                execute_operation(ret);
+            }
+        }
+        close_connection();
+    }
+    emit external_logger("Finished");
+    kill_process = false;
+    set_operation_busy(false);
+}
+
+void FlashEcuSubaruHitachiSH72543rCan::read_identifiers()
+{
+    using namespace HitachiSh7254rReply;
+    bool unresolved = false;
+    int valid = 0;
+    auto request = [&](const char *name, const char *hex, uint8_t service,
+                       std::initializer_list<uint8_t> prefix, int exactSize) -> QByteArray {
+        if (kill_process || unresolved || !serial->is_serial_port_open())
+            return {};
+        emit LOG_I(QString("Requesting ") + name, true, true);
+        if (!send_checked_frame(QByteArray::fromHex(hex)))
+        {
+            unresolved = true;
+            return {};
+        }
+        QByteArray response;
+        QElapsedTimer timer;
+        timer.start();
+        bool pending = false;
+        const auto status = wait(response, service, prefix, exactSize,
+            read_timeout_ms, read_pending_ms,
+            [&](int ms) {
+                const QByteArray frame = serial->read_serial_data(static_cast<uint16_t>(ms));
+                const auto kind = classify(frame, service, prefix, exactSize);
+                if (kind == Result::Pending) pending = true;
+                else if (kind == Result::Positive || kind == Result::Negative) pending = false;
+                return frame;
+            }, [&] { return timer.elapsed(); }, [&] { return kill_process; });
+        if (status == Result::Positive)
+            return response;
+        unresolved = pending;
+        emit LOG_W(QString(name) + (pending ? ": unresolved Response Pending; remaining queries cancelled." : ": no valid response."), true, true);
+        return {};
+    };
+    auto log_value = [&](const char *name, const QString &value) {
+        if (value.isEmpty())
+            emit LOG_W(QString(name) + ": unavailable or invalid.", true, true);
+        else
+        {
+            emit LOG_I(QString(name) + ": [" + value + "]", true, true);
+            ++valid;
+        }
+    };
+    auto text_field = [](const QByteArray &field, bool allowPadding) -> QString {
+        QByteArray text = field;
+        if (text.isEmpty()) return {};
+        for (int i = 0; i < text.size(); ++i)
+        {
+            const auto c = static_cast<unsigned char>(text.at(i));
+            if (allowPadding && c == 0) text[i] = ' ';
+            else if (c < 0x20 || c > 0x7E) return {};
+        }
+        return QString::fromLatin1(text).trimmed();
+    };
+    auto response = request("ECU ID", "000007E0AA", 0xAA, {0xEA}, 0);
+    QByteArray ecuId = response.size() >= 13 ? response.mid(8, 5) : QByteArray();
+    if (ecuId == QByteArray::fromHex("0000000000") || ecuId == QByteArray::fromHex("FFFFFFFFFF")) ecuId.clear();
+    log_value("ECU ID", QString::fromLatin1(ecuId.toHex().toUpper()));
+    response = request("VIN", "000007E00902", 0x09, {0x49, 0x02, 0x01}, 24);
+    log_value("VIN", text_field(response.mid(7, 17), false));
+    response = request("CAL ID", "000007E00904", 0x09, {0x49, 0x04, 0x01}, 23);
+    log_value("CAL ID", text_field(response.mid(7, 16), true));
+    response = request("ECU Desc", "000007E022F197", 0x22, {0x62, 0xF1, 0x97}, 39);
+    log_value("ECU Desc", text_field(response.mid(7, 32), true));
+    response = request("CVN", "000007E00906", 0x09, {0x49, 0x06, 0x01}, 11);
+    log_value("CVN", QString::fromLatin1(response.mid(7, 4).toHex().toUpper()));
+    const QString summary = QString("Identification: %1/5 valid responses").arg(valid);
+    if (valid == 5) emit LOG_I(summary, true, true);
+    else emit LOG_W(summary, true, true);
+    // Standalone identification never changes the loaded image or its filename.
+}
+
+void FlashEcuSubaruHitachiSH72543rCan::execute_operation(int ret)
+{
+    int result = STATUS_ERROR;
     switch (ret)
     {
         case QMessageBox::Ok:
@@ -197,24 +382,19 @@ void FlashEcuSubaruHitachiSH72543rCan::run()
                     else
                         emit LOG_W("Ignition OFF not confirmed. ECU checksum verified; ECU startup has not been verified.", true, true);
                 }
-                emit external_logger("Finished");
-                this->close();
             }
             else
             {
-                emit external_logger("Finished");
-                QMessageBox::warning(this, tr("ECU Operation"), "ECU operation failed, press OK to exit and try again");
+                QMessageBox::warning(this, tr("ECU Operation"), "ECU operation failed. See the log above for details.");
             }
             break;
         }
         case QMessageBox::Cancel:
             emit LOG_D("Operation canceled", true, true);
-            this->close();
             break;
         default:
             QMessageBox::warning(this, tr("Connecting to ECU"), "Unknown operation selected!");
             emit LOG_D("Unknown operation selected!", true, true);
-            this->close();
             break;
     }
 }
@@ -226,12 +406,24 @@ FlashEcuSubaruHitachiSH72543rCan::~FlashEcuSubaruHitachiSH72543rCan()
 
 void FlashEcuSubaruHitachiSH72543rCan::closeEvent(QCloseEvent *event)
 {
-    if (write_in_progress) {
+    if (write_in_progress || (operation_active && cmd_type == "write")) {
         event->ignore();
         emit LOG_W("Cannot close while Hitachi programming is in progress.", true, true);
         return;
     }
     kill_process = true;
+    if (operation_active) {
+        event->ignore();
+        return;
+    }
+    QDialog::closeEvent(event);
+}
+
+void FlashEcuSubaruHitachiSH72543rCan::reject()
+{
+    if (write_in_progress || (operation_active && cmd_type == "write")) return;
+    kill_process = true;
+    if (!operation_active) QDialog::reject();
 }
 
 /*

@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 driver = (ROOT / 'modules/ecu/flash_ecu_subaru_hitachi_sh72543r_can.cpp').read_text()
 transport = (ROOT / 'serial_port/serial_port_actions_direct.cpp').read_text()
 start = driver.index('    // Checked sends require the device/channel state')
-opening = driver[start:driver.index('    int ret = QMessageBox::warning', start)]
+opening = driver[start:driver.index('\n}', start)]
 start = transport.index('bool SerialPortActionsDirect::write_serial_frame_checked(')
 send = transport[start:transport.index('\n}', start) + 2] + '\n'
 
@@ -91,7 +91,7 @@ struct Hitachi {
     void LOG_E(const QString &s,bool,bool){error=s;}
     void external_logger(const QString &s){assert(s=="Finished");++finished;}
     void close(){++closes;}
-    void run();
+    bool open();
 };
 void QMessageBox::warning(Hitachi *h,const QString&,const QString &s){h->warning=s;}
 '''
@@ -102,20 +102,20 @@ int main(){
     {SerialPortActions s; assert(!s.open_serial_port().isEmpty());
      assert(s.is_serial_port_open() && !s.J2534_open_ok && !s.J2534_connect_ok);
      assert(!s.write_serial_frame_checked(frame) && s.adapter.calls==0); ++n;}
-    {Hitachi h;h.run();auto &s=h.facade;
-     assert(s.checkedOpens==1 && s.legacyOpens==0 && h.prompts==1 && h.finished==0);
+    {Hitachi h;assert(h.open());auto &s=h.facade;
+     assert(s.checkedOpens==1 && s.legacyOpens==0 && h.prompts==0 && h.finished==0);
      assert(s.write_serial_frame_checked(frame) && s.adapter.calls==1); ++n;}
-    {Hitachi h;h.facade.allowOpen=false;h.run();
+    {Hitachi h;h.facade.allowOpen=false;assert(!h.open());
      assert(h.facade.checkedOpens==1 && h.facade.legacyOpens==0 && h.prompts==0);
-     assert(h.finished==1 && h.closes==1 && h.facade.adapter.calls==0);
+     assert(h.finished==0 && h.closes==0 && h.facade.adapter.calls==0);
      assert(h.error=="Cannot open Hitachi transport: Filter configuration failed" && h.warning==h.error); ++n;}
-    {Hitachi h;h.facade.direct=false;h.run();
-     assert(h.facade.checkedOpens==0 && h.facade.legacyOpens==1 && h.prompts==1 && h.finished==0); ++n;}
+    {Hitachi h;h.facade.direct=false;assert(h.open());
+     assert(h.facade.checkedOpens==0 && h.facade.legacyOpens==1 && h.prompts==0 && h.finished==0); ++n;}
     for(int mode=0;mode<2;++mode){Hitachi h;h.facade.direct=false;
-     h.facade.emptyName=mode==0;h.facade.remoteClosed=mode==1;h.run();
+     h.facade.emptyName=mode==0;h.facade.remoteClosed=mode==1;assert(!h.open());
      assert(h.facade.checkedOpens==0 && h.facade.legacyOpens==1 && h.prompts==0);
-     assert(h.finished==1 && h.closes==1 && h.error=="Cannot open Hitachi transport: Remote interface did not open."); ++n;}
-    for(int mode=0;mode<2;++mode){Hitachi h;h.run();
+     assert(h.finished==0 && h.closes==0 && h.error=="Cannot open Hitachi transport: Remote interface did not open."); ++n;}
+    for(int mode=0;mode<2;++mode){Hitachi h;assert(h.open());
      if(mode==0) h.facade.adapter.status=7;else h.facade.adapter.count=0;
      assert(!h.facade.write_serial_frame_checked(frame) && h.facade.adapter.calls==1); ++n;}
     std::cout << "PASS " << n << " Hitachi transport opening/send scenarios\n";
@@ -123,7 +123,7 @@ int main(){
 '''
 with tempfile.TemporaryDirectory() as d:
     cpp=Path(d)/'transport.cpp'; exe=Path(d)/'transport'
-    cpp.write_text(STUB+'\n'+send+'\nvoid Hitachi::run(){\n'+opening+'++prompts;\n}\n'+CASES)
+    cpp.write_text(STUB+'\n'+send+'\nbool Hitachi::open(){\n'+opening+'\n}\n'+CASES)
     subprocess.run(['g++','-std=c++11','-Wall','-Wextra','-Werror','-fsanitize=undefined',
                     '-fno-sanitize-recover=all',str(cpp),'-o',str(exe)],check=True)
     subprocess.run([str(exe)],check=True)

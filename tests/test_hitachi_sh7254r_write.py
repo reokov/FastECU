@@ -144,9 +144,12 @@ struct FakeSerial {
         return fault==VerifyWrongRoutine?reply("000007E871010201"):reply("000007E871010202");
     }
 };
+struct QDialog { static void closeEvent(QCloseEvent*){} };
 struct FlashEcuSubaruHitachiSH72543rCan {
     FakeSerial port;FakeSerial *serial=&port;
     bool kill_process=false,kernel_alive=false,write_in_progress=false,sh7059_identity_confirmed=false;
+    bool operation_active=false;
+    std::string cmd_type="write";
     int mcu_type_index=0,serial_read_timeout=2000,warnings=0;
     uint32_t flashbytescount=0x200,flashbytesindex=0;
     FlashEcuSubaruHitachiSH72543rCan(){clockMs=0;}

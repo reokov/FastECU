@@ -22,6 +22,7 @@
 
 //Forward declaration
 class SerialPortActions;
+class QPushButton;
 
 QT_BEGIN_NAMESPACE
 namespace Ui
@@ -60,6 +61,8 @@ private:
     bool kernel_alive = false;
     bool read_cleanup_ok = true;
     bool write_in_progress = false;
+    bool operation_active = false;
+    bool transport_unusable = false;
     bool sh7059_identity_confirmed = false;
     QByteArray sh7059_cal_id;
     int read_timeout_ms = 2000;
@@ -89,7 +92,14 @@ private:
     QString flash_method;
     QString kernel;
 
-    void closeEvent(QCloseEvent *event);
+    void closeEvent(QCloseEvent *event) override;
+    void reject() override;
+    bool open_connection();
+    void close_connection();
+    void set_operation_busy(bool busy);
+    void run_action(bool identify);
+    void read_identifiers();
+    void execute_operation(int ret);
 
     int connect_bootloader();
     int identify_sh7059();
@@ -122,6 +132,9 @@ private:
 
     SerialPortActions *serial;
     Ui::EcuOperationsWindow *ui;
+    QPushButton *read_button = nullptr;
+    QPushButton *ident_button = nullptr;
+    QPushButton *close_button = nullptr;
 
 };
 
