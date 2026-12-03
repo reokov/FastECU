@@ -9,7 +9,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 source = (ROOT / 'modules/ecu/flash_ecu_subaru_hitachi_sh72543r_can.cpp').read_text()
-start = source.index('bool FlashEcuSubaruHitachiSH72543rCan::send_read_frame(')
+start = source.index('bool FlashEcuSubaruHitachiSH72543rCan::send_checked_frame(')
 end = source.find('/*\n * Write memory', start)
 methods = source[start:end if end >= 0 else len(source)]
 STUB = r'''
@@ -122,7 +122,7 @@ struct FlashEcuSubaruHitachiSH72543rCan {
     void delay(int ms) { clockMs+=ms; }
     void set_progressbar_value(int p) { progress=p; if(cancelAtEnd&&p==100) kill_process=true; }
     QByteArray generate_can_seed_key(const QByteArray &seed) { assert(seed.size()==4); ++seedCalls; return reply("01020304"); }
-    bool send_read_frame(const QByteArray &,bool=false);
+    bool send_checked_frame(const QByteArray &,bool=false);
     bool read_exchange(const QByteArray &,QByteArray &,uint8_t,std::initializer_list<uint8_t>,int=0,int=0,bool=false);
     bool finish_read_session();
     int read_mem(uint32_t,uint32_t);

@@ -13,6 +13,7 @@
 #include <QtCharts/QChartView>
 #include <QLineSeries>
 #include <initializer_list>
+#include "hitachi_sh7254r_reply.h"
 
 #include <kernelcomms.h>
 #include <kernelmemorymodels.h>
@@ -57,6 +58,7 @@ private:
     bool kill_process = false;
     bool kernel_alive = false;
     bool read_cleanup_ok = true;
+    bool write_in_progress = false;
     int read_timeout_ms = 2000;
     int read_pending_ms = 10000;
     bool request_denso_kernel_init = false;
@@ -89,11 +91,14 @@ private:
     int connect_bootloader();
     int read_mem(uint32_t start_addr, uint32_t length);
     int read_image(uint32_t length, QByteArray &image);
-    bool send_read_frame(const QByteArray &request, bool cleanup = false);
+    bool send_checked_frame(const QByteArray &request, bool cleanup = false);
     bool read_exchange(const QByteArray &request, QByteArray &response, uint8_t service,
                        std::initializer_list<uint8_t> positive, int exactSize = 0,
                        int settleMs = 0, bool cleanup = false);
     bool finish_read_session();
+    HitachiSh7254rReply::Result programming_exchange(const QByteArray &request, QByteArray &response,
+                       uint8_t service, std::initializer_list<uint8_t> positive,
+                       int completionMs = 0, int settleMs = 0);
     int write_mem();
     int reflash_block(const uint8_t *newdata, const struct flashdev_t *fdt, unsigned blockno);
     int erase_mem();
