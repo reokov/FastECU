@@ -6,17 +6,20 @@ for reviewed contributions. Never merge `develop` back into `master`.
 
 ## Current baseline
 
-The five already submitted upstream PRs #170 (J2534 bridge), #171
-(definition resolver), #172 (ROM workspace), #173 (checksum profiles), and
-#174 (Data Terminal, including the Remote Terminal follow-up) are integrated
-with their original commit ancestry. The integration reference is
-`integration/pr170-174` (eade0b1fba2a30aa8d168ed4103bd06ab2be9194).
+The fork is synchronized with upstream master `5b4339794d98712c49b330d5ab6eb6294c7d5ce0`,
+including merged PRs #170 (J2534 bridge), #171 (definition resolver), #172
+(ROM workspace), #173 (checksum profiles), #174 (Data Terminal),
+#177 (unified HEX Editor and document-bound checksum/protocol selection)
+and #178 (Hitachi CAN read/write, J2534 communication and ECU Logger).
 
-The former R13 combined snapshot remains available without loss at
-`archive/r13-integrated` (f650c4d2669f238e7a667d8a17827c53a8fda797). Additional HEX Compare, Table
-Inspector, resource/profile and other R13 changes must enter `develop`
-through their own reviewed contribution PRs. R14 compatibility work is
-separate. Native Qt and real adapter testing are not yet confirmed.
+All upstream source, resource and test files are retained byte-for-byte.
+The fork-only development workflow is kept in this document. The original
+R13 combined snapshot remains available at
+`archive/r13-integrated` (f650c4d2669f238e7a667d8a17827c53a8fda797).
+Earlier experimental Hitachi branches are not part of this baseline.
+
+This synchronization verifies source-tree identity; it does not constitute
+a new native Qt build, adapter acceptance or physical ECU programming test.
 
 ## Contribution workflow
 

@@ -163,6 +163,13 @@ public:
     int set_j2534_ioctl(unsigned long parameter, int value);
 
     bool get_is_tx_done();
+    bool last_receive_failed() const { return last_receive_error; }
+    bool set_raw_iso15765_replies(bool enabled)
+    {
+        const bool previous = raw_iso15765_replies;
+        raw_iso15765_replies = enabled;
+        return previous;
+    }
     bool responsive_j2534_wait_enabled() const { return responsive_j2534_reads; }
     bool set_responsive_j2534_reads(bool enabled)
     {
@@ -268,8 +275,11 @@ private:
     QByteArray append_iso14230_header(QByteArray output);
     int write_j2534_data(QByteArray output);
     QByteArray read_j2534_data(unsigned long timeout);
+    QByteArray read_past_response_pending(QByteArray received, unsigned long timeout);
     bool responsive_j2534_reads = false;
     bool j2534_read_active = false;
+    bool raw_iso15765_replies = false;
+    bool last_receive_error = false;
     QString parse_message_to_hex(QByteArray received);
 
 #ifdef WIN32
