@@ -4,6 +4,9 @@
 #include "serial_port_actions.h"
 #include <QScopedValueRollback>
 #include <QCloseEvent>
+#include <QFile>
+#include <QFileDialog>
+#include <QPushButton>
 
 //QT_CHARTS_USE_NAMESPACE
 
@@ -99,7 +102,42 @@ void FlashEcuSubaruHitachiSH72543rCan::run()
     // Open serial port
     serial->open_serial_port();
 
-    int ret = QMessageBox::warning(this, tr("Connecting to ECU"),
+    int ret = QMessageBox::Cancel;
+    if (cmd_type == "read")
+    {
+        QMessageBox prompt(QMessageBox::Warning, tr("Connecting to ECU"),
+            tr("Turn ignition ON. Select OK for a normal read, or Read and Verify to compare a fresh readback with an exact reference BIN."),
+            QMessageBox::Ok | QMessageBox::Cancel, this);
+        QPushButton *verifyButton = prompt.addButton(tr("Read and Verify"), QMessageBox::AcceptRole);
+        prompt.setDefaultButton(QMessageBox::Ok);
+        prompt.exec();
+        if (prompt.clickedButton() == verifyButton)
+        {
+            const QString path = QFileDialog::getOpenFileName(this, tr("Select exact reference ROM"), QString(),
+                tr("ROM images (*.bin);;All files (*)"));
+            if (!path.isEmpty())
+            {
+                const qint64 expectedSize = flashdevices[mcu_type_index].romsize;
+                QFile reference(path);
+                if (reference.open(QIODevice::ReadOnly) && reference.size() == expectedSize)
+                {
+                    readback_reference = reference.read(expectedSize + 1);
+                    if (reference.error() == QFile::NoError && readback_reference.size() == expectedSize)
+                    {
+                        verify_readback_requested = true;
+                        ret = QMessageBox::Ok;
+                    }
+                }
+                if (!verify_readback_requested)
+                    QMessageBox::warning(this, tr("Read and Verify"),
+                        tr("The reference must be a readable, complete BIN for the selected memory model. No diagnostic request was sent."));
+            }
+        }
+        else if (prompt.clickedButton() && prompt.standardButton(prompt.clickedButton()) == QMessageBox::Ok)
+            ret = QMessageBox::Ok;
+    }
+    else
+        ret = QMessageBox::warning(this, tr("Connecting to ECU"),
                                    tr("Turn ignition ON and press OK to start initializing connection to ECU"),
                                    QMessageBox::Ok | QMessageBox::Cancel,
                                    QMessageBox::Ok);
@@ -143,12 +181,49 @@ void FlashEcuSubaruHitachiSH72543rCan::run()
             {
                 if (cmd_type == "read") {
                     QString message = tr("Selected ROM range read completely. Physical ECU flash size has not been independently verified.");
-                    if (!read_cleanup_ok) {
-                        message += tr("\nDiagnostic session cleanup was not confirmed. Check ECU state.");
-                        QMessageBox::warning(this, tr("Read ROM"), message);
-                    } else {
-                        QMessageBox::information(this, tr("Read ROM"), message);
+                    bool warning = !read_cleanup_ok;
+                    if (verify_readback_requested)
+                    {
+                        using HitachiReadbackVerify::State;
+                        QString verification;
+                        if (readback_report.state == State::FullMatch)
+                        {
+                            verification = tr("Image Verify: FULL_MATCH — all %1 bytes of the selected range match.")
+                                .arg(static_cast<qulonglong>(readback_report.checked));
+                            emit LOG_I(verification, true, true);
+                        }
+                        else if (readback_report.state == State::ApplicationMatch)
+                        {
+                            verification = tr("Image Verify: APPLICATION_MATCH_ONLY — %1 bytes differ outside the programming window; first at 0x%2. Not a full image match.")
+                                .arg(static_cast<qulonglong>(readback_report.excludedDifferences))
+                                .arg(static_cast<qulonglong>(readback_report.firstExcludedDifference), 0, 16);
+                            emit LOG_W(verification, true, true);
+                            warning = true;
+                        }
+                        else if (readback_report.state == State::Mismatch)
+                        {
+                            verification = tr("Image Verify: APPLICATION_MISMATCH — %1 bytes differ in the programming window; first at 0x%2. %3 differences outside the window.")
+                                .arg(static_cast<qulonglong>(readback_report.applicationDifferences))
+                                .arg(static_cast<qulonglong>(readback_report.firstApplicationDifference), 0, 16)
+                                .arg(static_cast<qulonglong>(readback_report.excludedDifferences));
+                            emit LOG_E(verification, true, true);
+                            warning = true;
+                        }
+                        else
+                        {
+                            verification = tr("Image Verify: INVALID — comparison was not established.");
+                            emit LOG_E(verification, true, true);
+                            warning = true;
+                        }
+                        message += QString("\n") + verification +
+                            tr("\nReadback bytes remain unchanged. Image comparison does not confirm application startup or ECU identity.");
                     }
+                    if (!read_cleanup_ok)
+                        message += tr("\nDiagnostic session cleanup was not confirmed. Check ECU state.");
+                    if (warning)
+                        QMessageBox::warning(this, tr("Read ROM"), message);
+                    else
+                        QMessageBox::information(this, tr("Read ROM"), message);
                 } else {
                     QMessageBox::information(this, tr("ECU Operation"), tr("Programming and ECU checksum confirmation completed. Firmware content and post-restart operation were not independently verified."));
                 }
@@ -156,6 +231,8 @@ void FlashEcuSubaruHitachiSH72543rCan::run()
             }
             else
             {
+                if (verify_readback_requested)
+                    emit LOG_E("Image Verify not completed; no match result is available.", true, true);
                 QMessageBox::warning(this, tr("ECU Operation"), "ECU operation failed, press OK to exit and try again");
             }
             break;
@@ -496,6 +573,7 @@ bool FlashEcuSubaruHitachiSH72543rCan::finish_read_session()
 
 int FlashEcuSubaruHitachiSH72543rCan::read_mem(uint32_t start_addr, uint32_t length)
 {
+    readback_report = HitachiReadbackVerify::Report();
     // This driver exposes complete selected-model reads, not arbitrary ranges.
     // Reject invalid geometry before sending any session request.
     const auto &device = flashdevices[mcu_type_index];
@@ -513,6 +591,17 @@ int FlashEcuSubaruHitachiSH72543rCan::read_mem(uint32_t start_addr, uint32_t len
     if (status != STATUS_SUCCESS || kill_process)
         return STATUS_ERROR;
 
+    if (verify_readback_requested && device.numblocks == 2 &&
+        device.fblocks[0].start == 0 &&
+        device.fblocks[0].len == device.fblocks[1].start &&
+        device.fblocks[1].start < length &&
+        device.fblocks[1].len == length - device.fblocks[1].start)
+    {
+        readback_report = HitachiReadbackVerify::compare(
+            readback_reference.constData(), static_cast<std::size_t>(readback_reference.size()),
+            image.constData(), static_cast<std::size_t>(image.size()),
+            length, device.fblocks[1].start);
+    }
     ecuCalDef->FullRomData = image;
     emit LOG_I("Selected ROM range read completely.", true, true);
     return STATUS_SUCCESS;
