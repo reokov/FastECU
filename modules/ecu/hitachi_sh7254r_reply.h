@@ -7,7 +7,7 @@
 
 namespace HitachiSh7254rReply
 {
-enum class Result { Positive, Pending, Negative, Foreign, Invalid, Timeout, Cancelled };
+enum class Result { Positive, Pending, Negative, Foreign, Invalid, Timeout, Cancelled, TransportError };
 
 // J2534 ISO15765 frames carry a four-byte CAN identifier before the payload.
 // A positive response must match the complete expected prefix, not just its SID.
@@ -57,6 +57,24 @@ Result wait(Frame &frame, uint8_t service, std::initializer_list<uint8_t> positi
             pending = true;
             deadline = elapsed() + pendingMs;
         }
+    }
+}
+// A long-running programming operation may be silent before its final reply.
+// Poll under a fixed overall deadline; neither silence nor pending nor a
+// foreign frame restarts that deadline. Never send or resend from this helper.
+template <typename Frame, typename Read, typename Elapsed>
+Result waitCompletion(Frame &frame, uint8_t service,
+                      std::initializer_list<uint8_t> positive,
+                      int totalMs, int pollMs, Read read, Elapsed elapsed)
+{
+    for (;;) {
+        const int64_t remaining = totalMs - elapsed();
+        if (remaining <= 0 || pollMs <= 0) return Result::Timeout;
+        frame = read(static_cast<int>(remaining < pollMs ? remaining : pollMs));
+        if (frame.size() == 0) continue;
+        const auto result = classify(frame, service, positive);
+        if (result == Result::Foreign || result == Result::Pending) continue;
+        return result;
     }
 }
 } // namespace HitachiSh7254rReply
