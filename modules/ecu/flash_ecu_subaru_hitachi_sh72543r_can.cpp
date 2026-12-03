@@ -113,8 +113,28 @@ void FlashEcuSubaruHitachiSH72543rCan::run()
     serial->set_can_speed("500000");
     serial->set_iso15765_source_address(0x7E0);
     serial->set_iso15765_destination_address(0x7E8);
-    // Open serial port
-    serial->open_serial_port();
+    // Checked sends require the device/channel state recorded by checked
+    // acquisition. Legacy open_serial_port() does not set these flags.
+    QString transportError;
+    bool opened;
+    if (serial->isDirectConnection())
+        opened = serial->open_serial_port_checked(transportError);
+    else
+    {
+        const QString port = serial->open_serial_port();
+        opened = !port.isEmpty() && serial->is_serial_port_open();
+        if (!opened)
+            transportError = tr("Remote interface did not open.");
+    }
+    if (!opened)
+    {
+        const QString message = tr("Cannot open Hitachi transport: ") + transportError;
+        emit LOG_E(message, true, true);
+        emit external_logger("Finished");
+        QMessageBox::warning(this, tr("ECU Operation"), message);
+        this->close();
+        return;
+    }
 
     int ret = QMessageBox::warning(this, tr("Connecting to ECU"),
                                    tr("Turn ignition ON and press OK to start initializing connection to ECU"),
