@@ -14,7 +14,6 @@ end = source.find('/*\n * Write memory', start)
 methods = source[start:end if end >= 0 else len(source)]
 STUB = r'''
 #include "modules/ecu/hitachi_sh7254r_reply.h"
-#include "modules/ecu/hitachi_readback_verify.h"
 #include <cassert>
 #include <cstdlib>
 #include <iostream>
@@ -32,7 +31,6 @@ struct QByteArray {
         return a;
     }
     int size() const { return int(b.size()); }
-    const char *constData() const { return b.data(); }
     char at(int i) const { return b.at(i); }
     char &operator[](int i) { return b.at(i); }
     QByteArray mid(int from, int count=-1) const { return {b.substr(from,count<0?std::string::npos:size_t(count))}; }
@@ -51,11 +49,8 @@ struct QElapsedTimer {
     int64_t elapsed() const { return clockMs-since; }
     int64_t restart() { auto e=elapsed(); start(); return e; }
 };
-struct Block { uint32_t start, len; };
-struct Device { uint32_t romsize, numblocks; const Block *fblocks; };
-static const Block blocks2[]={{0,0x6000},{0x6000,0x1FA000}};
-static const Block blocks25[]={{0,0x6000},{0x6000,0x27A000}};
-static const Device flashdevices[]={{0x200000,2,blocks2},{0x280000,2,blocks25}};
+struct Device { uint32_t romsize; };
+static const Device flashdevices[]={{0x200000},{0x280000}};
 struct Cal { QByteArray FullRomData; };
 static QByteArray reply(const char *hex) { return QByteArray::fromHex(hex); }
 struct FakeSerial {
@@ -118,9 +113,6 @@ struct FakeSerial {
 struct FlashEcuSubaruHitachiSH72543rCan {
     Cal cal; Cal *ecuCalDef=&cal; FakeSerial port; FakeSerial *serial=&port;
     bool kill_process=false, kernel_alive=false, read_cleanup_ok=true, cancelAtEnd=false;
-    bool verify_readback_requested=false;
-    QByteArray readback_reference;
-    HitachiReadbackVerify::Report readback_report;
     int mcu_type_index=0, read_timeout_ms=2000, read_pending_ms=10000;
     int progress=0, warnings=0, seedCalls=0;
     FlashEcuSubaruHitachiSH72543rCan() { clockMs=0; port.cancel=&kill_process; }
@@ -183,37 +175,6 @@ int main() {
         d.kernel_alive=mode==0; d.kill_process=mode==1;
         assert(d.read_mem(mode==2?1:0,mode==3?0x280000:0x200000)==STATUS_ERROR);
         assert(d.port.sent.empty() && d.cal.FullRomData.size()==0); ++n;
-    }
-    // Exercise the new production compare call on independent synthetic reads.
-    using VerifyState = HitachiReadbackVerify::State;
-    for (int model=0;model<2;++model) {
-        const auto size=flashdevices[model].romsize;
-        for (int mode=0;mode<7;++mode) {
-            FlashEcuSubaruHitachiSH72543rCan d;
-            d.mcu_type_index=model; d.verify_readback_requested=true;
-            d.readback_reference.b.resize(size);
-            for (uint32_t i=0;i<size;++i) d.readback_reference.b[i]=char((i/0x400)&0xFF);
-            if (mode==1) d.readback_reference.b[0]='X';
-            if (mode==2) d.readback_reference.b[size-1]='X';
-            if (mode==3) d.readback_reference.b.pop_back();
-            if (mode==4) d.port.fault=FakeSerial::ShortPage;
-            if (mode==5) d.port.fault=FakeSerial::CleanupTimeout;
-            if (mode==6) d.cancelAtEnd=true;
-            // A stale successful report must not survive a failed read.
-            d.readback_report.state=VerifyState::FullMatch;
-            const auto reference=d.readback_reference.b;
-            const int rc=d.read_mem(0,size);
-            const bool readOk=mode!=4&&mode!=6;
-            assert(rc==(readOk?STATUS_SUCCESS:STATUS_ERROR));
-            assert(d.readback_reference.b==reference);
-            assert(d.readback_report.state==
-                (mode==0||mode==5?VerifyState::FullMatch:mode==1?VerifyState::ApplicationMatch:
-                 mode==2?VerifyState::Mismatch:VerifyState::Invalid));
-            assert(d.read_cleanup_ok==(mode!=5));
-            if(readOk) assert(d.cal.FullRomData.size()==int(size));
-            else assert(d.cal.FullRomData.size()==0);
-            ++n;
-        }
     }
     std::cout << "PASS " << n << " Hitachi production read transaction scenarios\n";
 }

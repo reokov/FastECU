@@ -14,7 +14,6 @@
 #include <QLineSeries>
 #include <initializer_list>
 #include "hitachi_sh7254r_reply.h"
-#include "hitachi_readback_verify.h"
 
 #include <kernelcomms.h>
 #include <kernelmemorymodels.h>
@@ -59,9 +58,6 @@ private:
     bool kill_process = false;
     bool kernel_alive = false;
     bool read_cleanup_ok = true;
-    bool verify_readback_requested = false;
-    QByteArray readback_reference;
-    HitachiReadbackVerify::Report readback_report;
     bool write_in_progress = false;
     int read_timeout_ms = 2000;
     int read_pending_ms = 10000;

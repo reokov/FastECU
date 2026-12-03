@@ -26,8 +26,10 @@ rejection, not independent physical ECU identification. A same-source page
 acknowledgement without a documented echoed address cannot prove which page
 was acknowledged. Do not equate ECU checksum confirmation with identical
 firmware bytes or successful post-restart operation. Independent image
-readback, physical identity/geometry evidence, separately exposed Recovery
-Write, remote/Linux driver status and new SH7059 transport remain open.
+readback is optional through ordinary Read and the existing R17 ROM Compare;
+a separate Read and Verify mode is deliberately out of scope. Physical
+identity/geometry evidence, separately exposed Recovery Write, remote/Linux
+driver status and new SH7059 transport remain open.
 The recovery confirmation is not a new Recovery Write mode.
 
 ## Conservative page pacing (trace-driven follow-up)
@@ -51,13 +53,28 @@ No new TesterPresent, CommunicationControl, DTC-control, authorization or
 programming messages are sent. The existing same-source response handling can
 treat unsolicited TesterPresent responses as a failed page attempt and drain
 a later legitimate ACK before retrying; two synthetic tests reproduce this
-risk. A concurrent keep-alive is not justified by these captures. Network-wide
-communication management and additional keep-alive behavior require
-independent support and restoration evidence before any implementation.
+risk. TesterPresent is explicitly excluded from the planned driver changes.
+Network-wide communication management requires independent support and
+restoration evidence before any live implementation.
 
 The private raw traces, ROM contents and identity/authentication material
 are not included. Native and bench validation remain required; pacing has
 not been demonstrated to improve physical programming success rates.
+
+## Completion and ignition handling
+
+A successful Write requires the existing positive ECU checksum routine
+confirmation. Transfer alone cannot complete the operation. Progress reaches
+100% only after checksum confirmation; a path with no programmed blocks
+cannot return success. Only after a successful Write does a modal information
+dialog instruct the operator to turn the ignition OFF, then press OK.
+It offers OK/Cancel (default Cancel). The write dialog remains protected
+against close events while the prompt is active. OK records operator
+confirmation; Cancel or dismissal records that ignition OFF was not confirmed.
+Neither response alters the successful programming result or triggers a
+second write. The Finished signal follows the operator response. This is
+manual confirmation, not automatic ignition detection or proof of ECU boot.
+There is no automatic readback, reset, post-write polling or new ECU request.
 
 ## Validation
 
@@ -68,13 +85,18 @@ python3 tests/test_hitachi_sh7254r_reply.py
 python3 tests/test_hitachi_sh7254r_read.py
 python3 tests/test_hitachi_sh7254r_completion.py
 python3 tests/test_hitachi_sh7254r_write.py
+python3 tests/test_hitachi_sh7254r_finish.py
 ```
 
 Local GCC 14.2.0, warnings as errors and UBSan (including float-cast-overflow
 for the programming test):
 - 25 reply/wait assertions and 20 read transaction scenarios PASS.
 - 13 completion assertions and 33 production programming/close-guard
-  scenarios PASS (including five new pacing/TesterPresent scenarios).
+  scenarios PASS (including pacing, unsolicited response regression and
+  progress assertions).
+- 13 completion-dialog/result-propagation scenarios PASS, covering OK,
+  Cancel, close guard, write failures, no programmed blocks and normal Read.
+- Total: 104/104 assertions/scenarios PASS in this scope revision.
 
 The tests use extracted production methods and deterministic Qt/transport
 doubles; they do not compile the complete application, exercise native GUI
@@ -89,7 +111,9 @@ also checks the default retry behavior when the optional hook is absent.
    delayed erase response, pending, foreign and incomplete acknowledgements,
    send failure, timeout, full routine echo and close guard. Measure actual
    ACK-to-next-request intervals; confirm the 7 ms minimum and absence of
-   newly injected services.
+   newly injected services. Confirm the modal ignition prompt is shown only
+   after a positive checksum result, never after failed programming; check
+   OK, Cancel, progress and absence of automatic retry.
 3. Review exact device reply formats and measured timing from authorized
    hardware traces, including the 2 MiB compatibility probe and the
    existing OBK path. Confirm no unintended requests on failures.
