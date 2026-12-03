@@ -36,6 +36,9 @@ namespace PageWriteRetry
         QString unit = "ECU";
         // frames for which this is true are not this unit's answer (e.g. another CAN id) and are skipped
         std::function<bool(const QByteArray &)> ignore = nullptr;
+        // Optional checked-send result. Abort immediately on a refused or
+        // uncertain send instead of retransmitting it automatically.
+        std::function<bool()> sendFailed = nullptr;
     };
 
     inline QString hex_bytes(const QByteArray &data)
@@ -68,12 +71,17 @@ namespace PageWriteRetry
                         break;
             }
             send();
+            if (o.sendFailed && o.sendFailed())
+                return "Writing " + where + ": transport did not confirm the send; write stopped.";
             QElapsedTimer pending;
             pending.start();
             auto next = [&]() -> QByteArray {
                 QByteArray frame = read(o.answer_ms);
                 while (!frame.isEmpty() && o.ignore && o.ignore(frame) && pending.elapsed() < o.pending_ms)
                     frame = read(o.answer_ms);
+                // The last foreign frame at the deadline is still foreign.
+                if (!frame.isEmpty() && o.ignore && o.ignore(frame))
+                    return QByteArray();
                 return frame;
             };
             QByteArray reply = next();
