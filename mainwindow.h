@@ -347,6 +347,12 @@ private:
     void SetComboBoxItemEnabled(QComboBox * comboBox, int index, bool enabled);
     void set_flash_arrow_state();
     void update_protocol_info(int rom_number);
+    bool protocol_change_blocked() const;
+    bool document_write_protocol_allowed() const;
+    void apply_protocol_row(int row, bool manual);
+    void refresh_protocol_controls();
+    void refresh_protocol_status();
+    quint64 manualProtocolDocumentId = 0;
     QStringList create_flash_transports_list();
     QStringList create_log_transports_list();
     //QString check_kernel(QString flash_method);
@@ -430,9 +436,7 @@ private slots:
 
     // mainwindow.c
     void select_protocol();
-    void select_protocol_finished(int result);
     void select_vehicle();
-    void select_vehicle_finished(int result);
     void log_transport_changed();
     void flash_transport_changed();
     void check_serial_ports();

@@ -779,6 +779,13 @@ void MainWindow::toggle_realtime()
         logparams_poll_timer->stop();
 
         //disconnect_from_ecu();
+        // A ROM selected while logging could not change the connection.
+        // Apply its protocol after logger shutdown, not during the stop request.
+        QTimer::singleShot(0, this, [this] {
+            if (protocol_change_blocked() || workspaceClosing) return;
+            const int index = selected_document();
+            if (index >= 0) update_protocol_info(index);
+        });
     }
 }
 
