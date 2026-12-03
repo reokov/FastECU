@@ -2,9 +2,10 @@
 
 ## Scope
 
-Read-only trace inspection and independent image comparison are available
-for the Hitachi SH7059 / SH72543R / SH72544R family. Denso SH7059 and all
-other protocols are unchanged. This contribution does not transmit
+Read-only trace inspection is available for the Hitachi SH7059 / SH72543R /
+SH72544R family. Denso SH7059 and all other protocols are unchanged.
+TesterPresent and a dedicated bytewise readback Verify mode are excluded
+from the revised PR09 scope. Ordinary Read and R17 ROM Compare are retained. This contribution does not transmit
 CommunicationControl or ControlDTCSetting, add a new authorization
 mechanism, enable SH7059 Read/Write, or introduce a new Recovery Write mode.
 
@@ -26,18 +27,24 @@ to the default session is not counted as evidence of restoration. Even an
 explicit restore observed for a physical target is not a bus-wide health
 check. The declared model is not detected by the inspector.
 
-Two supplied successful SH72544R captures were inspected locally:
+Two supplied successful SH72544R captures and the later SH7059 SE-style
+capture were inspected:
 
 | Capture | CommunicationControl requests | DTC control requests | Positive control confirmations | Explicit restoration requests |
 | --- | ---: | ---: | ---: | ---: |
 | Standard | 0 | 0 | 0 | 0 |
-| SE-style | 1 | 1 | 0 | 0 |
+| SH72544R SE-style | 1 | 1 | 0 | 0 |
+| SH7059 SE-style | 1 | 1 | 0 | 0 |
 
 The SE-style capture used functional addressing and has a continuity
 warning; the original reception filter also limits observation of other
 responders. The state of other modules cannot be established. Actual
 vehicle-wide restriction of normal communication or diagnostic recording
-is not added. The existing conservative page pacing remains unchanged.
+is not added. In the later SH7059 application log both control requests
+were followed by an approximately three-second no-response warning before
+programming continued. The successful checksum result does not establish
+whether either control changed or restored the state of any module.
+The existing conservative page pacing remains unchanged.
 
 Ten synthetic audit tests pass. No raw capture, private firmware data,
 ECU identification payload or authentication material is included.
@@ -59,7 +66,10 @@ Two earlier supplied traces establish these observed facts:
 
 The SH7059 profile remains offline-only. No catalog row, memory model
 dispatch, checksum correction or new hardware permission is added.
-The independent file comparison utility supports the SH7059 geometry.
+No dedicated file comparison utility or Read and Verify mode is retained.
+A supplied complete 1.5 MiB SH7059 image independently matched the existing
+offline additive BE16 checksum profile and boundary markers. That verifies
+one image, not a general correction policy or physical transport support.
 
 Before enabling a new hardware driver, establish the supported factory
 access provider without extracting or publishing private authorization

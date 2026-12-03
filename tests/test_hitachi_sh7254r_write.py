@@ -150,7 +150,8 @@ struct FlashEcuSubaruHitachiSH72543rCan {
     template<class T> void LOG_I(T,bool,bool){}
     template<class T> void LOG_W(T,bool,bool){++warnings;}
     void delay(int ms);
-    void set_progressbar_value(int){}
+    int progress=0;
+    void set_progressbar_value(int value){progress=value;}
     QByteArray generate_can_seed_key(const QByteArray &seed){assert(seed.size()==4);return reply("01020304");}
     bool send_checked_frame(const QByteArray &,bool=false);
     void closeEvent(QCloseEvent *);
@@ -196,6 +197,8 @@ int main(){
         FlashEcuSubaruHitachiSH72543rCan d;d.port.fault=fault;
         const bool ok=fault==FakeSerial::None||fault==FakeSerial::PagePending||fault==FakeSerial::VerifyPending;
         assert(d.reflash_block(data.data(),&model,1)==(ok?STATUS_SUCCESS:STATUS_ERROR));
+        // 100% is reserved for a confirmed ECU checksum, not just page transfer.
+        assert((d.progress==100)==ok);
         if(fault==FakeSerial::PageSendFailed)assert(d.port.count(0xB6)==1&&d.port.count(0x37)==0);
         if(fault==FakeSerial::PageForeign||fault==FakeSerial::PageTimeout)assert(d.port.count(0xB6)==3&&d.port.count(0x37)==0);
         if(fault==FakeSerial::CloseDenied)assert(d.port.count(0x37)==1&&d.port.count(0x31)==0);
