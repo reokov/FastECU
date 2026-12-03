@@ -15,6 +15,7 @@ def extract(first, last):
 methods = extract('void FlashEcuSubaruHitachiSH72543rCan::closeEvent(', '\n\n') + '\n'
 methods += extract('bool FlashEcuSubaruHitachiSH72543rCan::send_checked_frame(', 'bool FlashEcuSubaruHitachiSH72543rCan::read_exchange(')
 methods += extract('int FlashEcuSubaruHitachiSH72543rCan::reflash_block(', '/*\n * Generate tcu hitachi')
+methods += source[source.index('void FlashEcuSubaruHitachiSH72543rCan::delay('):]
 STUB = r'''
 #pragma once
 #include <cassert>
@@ -55,6 +56,8 @@ struct QString {
 };
 inline char QLatin1Char(char c) {return c;}
 static int64_t clockMs=0;
+struct QEventLoop { enum { AllEvents=0 }; };
+struct QCoreApplication { static void processEvents(int,int) { ++clockMs; } };
 struct QElapsedTimer {
     int64_t since=-1;
     void start() {since=clockMs;}
@@ -84,10 +87,11 @@ struct FakeSerial {
     bool direct=true,open=true;
     int model=0,perRequest=0;
     std::vector<QByteArray> sent;
+    std::vector<int64_t> sendTimes, pageAckTimes;
     bool is_serial_port_open(){return open;}
     bool isDirectConnection(){return direct;}
     bool write_serial_frame_checked(const QByteArray &frame){
-        sent.push_back(frame);perRequest=0;
+        sent.push_back(frame);sendTimes.push_back(clockMs);perRequest=0;
         auto service=uint8_t(frame.at(4));
         return !((fault==EraseSendFailed&&service==0x31)||(fault==PageSendFailed&&service==0xB6));
     }
@@ -120,6 +124,7 @@ struct FakeSerial {
             if(fault==PageForeign){clockMs+=ms;return reply("000007E9F6");}
             if(fault==PageTimeout){clockMs+=ms;return {};}
             if(fault==PagePending&&perRequest==1)return reply("000007E87FB678");
+            pageAckTimes.push_back(clockMs);
             return reply("000007E8F6");
         }
         if(sid==0x37)return fault==CloseDenied?reply("000007E87F3722"):reply("000007E877");
@@ -144,7 +149,7 @@ struct FlashEcuSubaruHitachiSH72543rCan {
     template<class T> void LOG_E(T,bool,bool){}
     template<class T> void LOG_I(T,bool,bool){}
     template<class T> void LOG_W(T,bool,bool){++warnings;}
-    void delay(int ms){clockMs+=ms;}
+    void delay(int ms);
     void set_progressbar_value(int){}
     QByteArray generate_can_seed_key(const QByteArray &seed){assert(seed.size()==4);return reply("01020304");}
     bool send_checked_frame(const QByteArray &,bool=false);
@@ -200,6 +205,36 @@ int main(){
     {
         FlashEcuSubaruHitachiSH72543rCan d;
         assert(d.reflash_block(data.data(),&model,2)==STATUS_ERROR && d.port.sent.empty());++n;
+    }
+    // The production loop must settle after the final ACK, never after
+    // Response Pending, and must not inject new diagnostic services.
+    for(auto fault:{FakeSerial::None,FakeSerial::PagePending}){
+        FlashEcuSubaruHitachiSH72543rCan d;d.port.fault=fault;
+        assert(d.reflash_block(data.data(),&model,1)==STATUS_SUCCESS);
+        assert(d.port.sent.size()==4 && d.port.pageAckTimes.size()==2);
+        assert(d.port.sendTimes[1]-d.port.pageAckTimes[0]>=7);
+        assert(d.port.sendTimes[2]-d.port.pageAckTimes[1]>=7);
+        assert(d.port.count(0x3E)==0 && d.port.count(0x28)==0 && d.port.count(0x85)==0);
+        ++n;
+    }
+    {
+        FlashEcuSubaruHitachiSH72543rCan d;d.delay(0);assert(clockMs==0);
+        d.delay(7);assert(clockMs==7);++n;
+    }
+    // Inject a hypothetical same-source, unsolicited TesterPresent reply.
+    // The old retry policy will drain the real ACK and resend the same page.
+    // This demonstrates why concurrent keep-alive must not be added blindly.
+    for(auto unexpected:{reply("000007E87E00"),reply("000007E87F3E12")}){
+        PageWriteRetry::Options o;
+        o.ignore=[](const QByteArray &frame){
+            return HitachiSh7254rReply::classify(frame,0xB6,{0xF6})==HitachiSh7254rReply::Result::Foreign;
+        };
+        int sends=0;size_t index=0;clockMs=0;
+        std::vector<QByteArray> frames={unexpected,reply("000007E8F6"),QByteArray(),reply("000007E8F6")};
+        auto result=PageWriteRetry::write_page([&]{++sends;},[&](int ms){
+            clockMs+=ms;assert(index<frames.size());return frames[index++];
+        },o,nullptr);
+        assert(result.isEmpty()&&sends==2&&index==frames.size());++n;
     }
     // Existing callers without a sendFailed hook retain their retry behavior.
     {

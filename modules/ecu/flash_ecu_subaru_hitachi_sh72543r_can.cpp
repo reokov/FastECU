@@ -721,6 +721,11 @@ int FlashEcuSubaruHitachiSH72543rCan::reflash_block(const uint8_t *newdata, cons
     msg = QString("Flash block addr: 0x" + start_addr + " len: 0x" + length).toUtf8();
     emit LOG_I(msg, true, true);
 
+    // Conservative pacing derived from the observed inter-page interval.
+    // Do not inject a keep-alive or any other diagnostic request here.
+    constexpr int pageSettleMs = 7;
+    emit LOG_I(QString("Hitachi write: minimum %1 ms settling after each confirmed page.")
+               .arg(pageSettleMs), true, true);
     timer.start();
     for (blockctr = 0; blockctr < maxblocks; blockctr++)
     {
@@ -765,8 +770,9 @@ int FlashEcuSubaruHitachiSH72543rCan::reflash_block(const uint8_t *newdata, cons
             }
         }
         
-        //received = serial->read_serial_data(200, serial_read_short_timeout);
-        //
+        // The helper returned only after a positive page acknowledgement.
+        // Also settle after the last page, before transfer completion.
+        delay(pageSettleMs);
 
         QString start_address = QString("%1").arg(start,8,16,QLatin1Char('0'));
         QString block_len = QString("%1").arg(blocksize,8,16,QLatin1Char('0')).toUpper();
@@ -1186,8 +1192,9 @@ void FlashEcuSubaruHitachiSH72543rCan::set_progressbar_value(int value)
 
 void FlashEcuSubaruHitachiSH72543rCan::delay(int timeout)
 {
-    QTime dieTime = QTime::currentTime().addMSecs(timeout);
-    while (QTime::currentTime() < dieTime)
+    QElapsedTimer timer;
+    timer.start();
+    while (timer.elapsed() < timeout)
         QCoreApplication::processEvents(QEventLoop::AllEvents, 1);
 }
 
