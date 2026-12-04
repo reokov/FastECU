@@ -9,13 +9,14 @@ regression remains independent of the application standard.
 | --- | --- | --- | --- | --- |
 | Ordinary branch push or merge | No | No | No | No |
 | PR opened, updated or reopened | Yes | No | No | No |
-| Explicit `mxe-test-*` tag or manual Release builds dispatch | Yes | Yes | Yes | No |
+| Explicit `mxe-test-*` tag or manual Test build - no release | Yes | Yes | Yes | No |
+| Manual Build and create Draft release | Yes | Yes | Yes | Yes |
 | Version tag matching `software_version` | Yes | Yes | Yes | Yes |
 
 `CI` builds only the standalone regression and native Qt test programs,
 not FastECU. It has a read-only token and cancels superseded PR checks.
 `Release builds` reuses CI. Explicit full validation never publishes a
-release; a version-tag release creates a draft only after all checks pass.
+release; a version tag or explicit manual draft run creates a draft only after all checks pass.
 Full application compilation errors can therefore be detected later than
 PR checks. CI is not a full GUI or ECU hardware acceptance test.
 
@@ -50,6 +51,15 @@ updates and replace the pinned digest deliberately. Fedora's versioned
 container tag is not a pinned image digest. The Vcpkg experiment remains
 in Git history; it is no longer an active release dependency.
 
+## Run from the GitHub website
+
+Once the workflow is on the default branch, open **Actions → Release builds → Run workflow** and select the branch containing the approved source and workflow.
+
+- **Test build - no release** (default): leave version blank. All seven packages and release notes are built and checked without creating any commits, tags or releases.
+- **Build and create Draft release**: enter the desired version (for example `0.1.0-beta.10`), or leave blank to use `software_version` in the selected commit. This mode requires a branch, not a tag. If the version changes, a bot commit updates only `file_actions.h` on the selected branch and creates the matching tag in one atomic, non-forced push. If unchanged, only the tag is created. All jobs check out the resulting immutable commit SHA. No public release is created automatically.
+
+Select the release branch deliberately: entering a new version authorizes a version commit to that branch. Branch protection and repository write restrictions are respected; if they reject the update, prepare the version through the normal PR process and run with the version already set. Existing tags and releases (including drafts) are rejected. If preparation succeeds but a later job fails, re-run failed jobs; the new commit/tag remain and a fresh manual preparation refuses the existing tag. Do not move or reuse published tags. No PAT or additional token is required when the repository permits the built-in GITHUB_TOKEN writes. Pushes made with that token do not start a second push-triggered release workflow.
+
 ## Validate the full release before merge
 
 From the reviewed candidate commit, create and push a unique test tag:
@@ -68,7 +78,7 @@ the Windows matrix. The exact seven-package verification and release notes
 generation run after all builds and smoke checks succeed. The notes are
 retained separately as the `release_notes` artifact. This explicit validation
 never creates a GitHub Release. After the workflow is on the default branch,
-manual dispatch has the same behavior. Ordinary PRs do not use the SDK.
+manual Test build mode has the same behavior. Ordinary PRs do not use the SDK.
 
 ## Release
 
@@ -77,7 +87,7 @@ version tag pointing to the approved commit. Do not reuse published tags.
 Release builds require successful CI, all seven target packages, Windows
 portable startup checks and exact structural verification. The read-only
 verification job generates `RELEASE_NOTES.md` from complete Git history.
-Only a version-tag run can reach the separate contents:write job, which
+Only a version-tag run or explicit manual draft run can reach the separate contents:write job, which
 rechecks the package set and tag and creates a draft release using those
 notes. The first release is bounded by the excluded
 commit `c9c07e02e82b20578f3172d13ff75197400eebaf`; subsequent releases start

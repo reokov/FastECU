@@ -9,12 +9,13 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = 'fi.fastecu.FastECU.yml'
+VERSION_PATTERN = re.compile(r'[0-9]+\.[0-9]+\.[0-9]+(?:[.-][A-Za-z0-9]+)*')
 
 
 def version(root=ROOT):
     matches = re.findall(r'\bsoftware_version\s*=\s*"([^"]+)"',
                          (root / 'file_actions.h').read_text())
-    if len(matches) != 1 or not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+(?:[.-][A-Za-z0-9]+)*', matches[0]):
+    if len(matches) != 1 or not VERSION_PATTERN.fullmatch(matches[0]):
         raise ValueError('Expected one valid software_version in file_actions.h')
     return matches[0]
 

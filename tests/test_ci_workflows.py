@@ -79,7 +79,7 @@ class WorkflowTest(unittest.TestCase):
             {'arch': 'x86_64', 'runner': 'ubuntu-24.04'},
             {'arch': 'aarch64', 'runner': 'ubuntu-24.04-arm'}])
         self.assertEqual(jobs['appimage']['env']['QT_VERSION'], '6.9.3')
-        self.assertEqual(jobs['windows_smoke']['needs'], 'windows')
+        self.assertEqual(set(jobs['windows_smoke']['needs']), {'metadata', 'windows'})
         self.assertEqual(jobs['windows_smoke']['runs-on'], 'windows-2025')
         download = next(s['with'] for s in jobs['windows_smoke']['steps']
                         if 'actions/download-artifact@' in s.get('uses', ''))
@@ -87,7 +87,7 @@ class WorkflowTest(unittest.TestCase):
                          'path': 'windows-packages', 'merge-multiple': 'true'})
         self.assertEqual(set(jobs['verify']['needs']), {'metadata', 'windows', 'windows_smoke', 'appimage', 'flatpak'})
         self.assertEqual(set(jobs['publish']['needs']), {'metadata', 'verify'})
-        self.assertEqual(jobs['publish']['if'], "needs.metadata.outputs.mode == 'release' && github.event_name == 'push' && github.ref_type == 'tag'")
+        self.assertEqual(jobs['publish']['if'], "needs.metadata.outputs.mode == 'release' && ((github.event_name == 'push' && github.ref_type == 'tag') || (github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && inputs.mode == 'Build and create Draft release'))")
         self.assertEqual(jobs['publish']['permissions'], {'contents': 'write'})
         script = jobs['publish']['steps'][-1]['run']
         self.assertIn('--notes-file RELEASE_NOTES.md', script)
@@ -112,14 +112,40 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(jobs['publish']['steps'][-2]['with'],
                          {'name': 'release_notes', 'path': '.'})
         self.assertEqual([name for name, job in jobs.items()
-                          if job.get('permissions', {}).get('contents') == 'write'], ['publish'])
+                          if job.get('permissions', {}).get('contents') == 'write'], ['prepare_release', 'publish'])
 
-    def gate(self, event, ref):
+    def test_browser_inputs_and_pinned_checkouts(self):
+        inputs = RELEASE['on']['workflow_dispatch']['inputs']
+        self.assertEqual(inputs['mode']['type'], 'choice')
+        self.assertEqual(inputs['mode']['options'], ['Test build - no release',
+                                                    'Build and create Draft release'])
+        self.assertEqual(inputs['mode']['default'], 'Test build - no release')
+        self.assertEqual(inputs['version']['type'], 'string')
+        self.assertEqual(inputs['version']['default'], '')
+        jobs = RELEASE['jobs']
+        self.assertEqual(jobs['prepare_release']['if'], "github.event_name == 'workflow_dispatch' && inputs.mode == 'Build and create Draft release' && github.ref_type == 'branch'")
+        self.assertEqual(jobs['prepare_release']['permissions'], {'contents': 'write'})
+        self.assertEqual(jobs['metadata']['needs'], 'prepare_release')
+        self.assertIn("needs.prepare_release.result == 'skipped'", jobs['metadata']['if'])
+        self.assertEqual(jobs['metadata']['steps'][0]['with']['ref'],
+                         '${{ needs.prepare_release.outputs.sha || github.sha }}')
+        self.assertEqual(jobs['checks']['with']['source_sha'], '${{ needs.metadata.outputs.sha }}')
+        self.assertEqual(CI['on']['workflow_call']['inputs']['source_sha']['type'], 'string')
+        self.assertEqual(CI['jobs']['linux-qt5']['steps'][0]['with']['ref'],
+                         '${{ inputs.source_sha || github.sha }}')
+        for name in ('windows', 'windows_smoke', 'appimage', 'flatpak', 'verify', 'publish'):
+            checkout = next(s['with'] for s in jobs[name]['steps'] if 'actions/checkout@' in s.get('uses', ''))
+            self.assertEqual(checkout['ref'], '${{ needs.metadata.outputs.sha }}')
+            self.assertEqual(checkout['persist-credentials'], 'false')
+            self.assertIn('metadata', jobs[name]['needs'])
+
+    def gate(self, event, ref, mode='Test build - no release', requested='', prepared=''):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / 'output'
             env = dict(os.environ, GITHUB_EVENT_NAME=event, GITHUB_REF=ref,
                        GITHUB_REF_TYPE=ref.split('/')[1].removesuffix('s'),
-                       GITHUB_REF_NAME=ref.split('/', 2)[2], GITHUB_OUTPUT=str(out))
+                       GITHUB_REF_NAME=ref.split('/', 2)[2], GITHUB_OUTPUT=str(out),
+                       MANUAL_MODE=mode, REQUESTED_VERSION=requested, PREPARED_SHA=prepared)
             script = RELEASE['jobs']['metadata']['steps'][-1]['run']
             result = subprocess.run(['bash', '-e', '-o', 'pipefail', '-c', script],
                                     cwd=ROOT, env=env, text=True, capture_output=True)
@@ -137,6 +163,27 @@ class WorkflowTest(unittest.TestCase):
             self.assertEqual(p.returncode, 0, p.stderr)
             self.assertIn('mode=test\n', out)
             self.assertNotIn('mode=release', out)
+
+    def test_manual_draft_requires_prepared_commit_and_version(self):
+        mode = 'Build and create Draft release'
+        branch = 'refs/heads/release-candidate'
+        head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
+        version = smoke_windows.release_assets.version()
+        for requested in ('', version):
+            p, out = self.gate('workflow_dispatch', branch, mode, requested, head)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertIn('mode=release\n', out)
+            self.assertIn(f'sha={head}\n', out)
+        for ref, requested, prepared in [(branch, version, ''), (branch, '0.0.0', head),
+                                          (branch, version, '0' * 40),
+                                          ('refs/tags/' + version, version, head)]:
+            p, _ = self.gate('workflow_dispatch', ref, mode, requested, prepared)
+            self.assertNotEqual(p.returncode, 0)
+
+    def test_manual_test_rejects_version_and_unknown_mode(self):
+        branch = 'refs/heads/release-candidate'
+        self.assertNotEqual(self.gate('workflow_dispatch', branch, requested='1.2.3')[0].returncode, 0)
+        self.assertNotEqual(self.gate('workflow_dispatch', branch, mode='unexpected')[0].returncode, 0)
 
     def test_reject_other_refs(self):
         for event, ref in [('push', 'refs/tags/0.0.0'), ('push', 'refs/heads/develop'),

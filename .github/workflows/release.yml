@@ -3,7 +3,21 @@ name: Release builds
 on:
   push:
     tags: ['[0-9]*', 'mxe-test-*']
-  workflow_dispatch: # Explicit full release validation; never publishes.
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Build mode
+        type: choice
+        required: true
+        default: Test build - no release
+        options:
+          - Test build - no release
+          - Build and create Draft release
+      version:
+        description: 'Draft only: version to commit to the selected branch (blank = current version)'
+        type: string
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -13,34 +27,82 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  prepare_release:
+    name: Prepare manual release commit and tag
+    if: github.event_name == 'workflow_dispatch' && inputs.mode == 'Build and create Draft release' && github.ref_type == 'branch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    outputs:
+      sha: ${{ steps.prepare.outputs.sha }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: true
+      - id: prepare
+        name: Validate version, commit if changed, and create tag
+        env:
+          REQUESTED_VERSION: ${{ inputs.version }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B deployment/ci/prepare_release.py
+
   metadata:
+    needs: prepare_release
+    if: ${{ !cancelled() && !github.event.deleted && (needs.prepare_release.result == 'success' || needs.prepare_release.result == 'skipped') }}
     runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.version.outputs.value }}
       mode: ${{ steps.version.outputs.mode }}
+      sha: ${{ steps.version.outputs.sha }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+          ref: ${{ needs.prepare_release.outputs.sha || github.sha }}
       - id: version
         shell: bash
+        env:
+          MANUAL_MODE: ${{ inputs.mode }}
+          REQUESTED_VERSION: ${{ inputs.version }}
+          PREPARED_SHA: ${{ needs.prepare_release.outputs.sha }}
         run: |
           version=$(python3 deployment/release_assets.py version)
-          echo "value=$version" >> "$GITHUB_OUTPUT"
-          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]] ||
-             [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" == mxe-test-* ]]; then
-            echo "mode=test" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          if [[ "$GITHUB_EVENT_NAME" != push || "$GITHUB_REF_TYPE" != tag || "$GITHUB_REF_NAME" != "$version" ]]; then
+          sha=$(git rev-parse HEAD)
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            case "$MANUAL_MODE" in
+              'Test build - no release')
+                [[ -z "$REQUESTED_VERSION" && -z "$PREPARED_SHA" ]] || {
+                  echo 'Leave version blank in test mode' >&2; exit 1;
+                }
+                mode=test
+                ;;
+              'Build and create Draft release')
+                [[ "$GITHUB_REF_TYPE" == branch && -n "$PREPARED_SHA" && "$sha" == "$PREPARED_SHA" &&
+                   ( -z "$REQUESTED_VERSION" || "$REQUESTED_VERSION" == "$version" ) ]] || {
+                  echo 'Manual draft requires a prepared branch commit and matching version' >&2; exit 1;
+                }
+                mode=release
+                ;;
+              *) echo 'Unknown manual build mode' >&2; exit 1 ;;
+            esac
+          elif [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" == mxe-test-* ]]; then
+            mode=test
+          elif [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" == "$version" ]]; then
+            mode=release
+          else
             echo "Release tag must equal software_version ($version)" >&2
             exit 1
           fi
-          echo "mode=release" >> "$GITHUB_OUTPUT"
+          printf 'value=%s\nmode=%s\nsha=%s\n' "$version" "$mode" "$sha" >> "$GITHUB_OUTPUT"
 
   checks:
     needs: metadata
     uses: ./.github/workflows/ci.yml
+    with:
+      source_sha: ${{ needs.metadata.outputs.sha }}
 
   windows:
     name: Windows MXE (Qt ${{ matrix.qt }}, x${{ matrix.arch }})
@@ -72,6 +134,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+          ref: ${{ needs.metadata.outputs.sha }}
       - name: Download, verify and install published MXE SDK
         run: time bash deployment/ci/install_mxe.sh
       - name: Build and package Windows target (no SDK compilation)
@@ -92,13 +155,14 @@ jobs:
 
   windows_smoke:
     name: Windows portable startup (four packages)
-    needs: windows
+    needs: [metadata, windows]
     runs-on: windows-2025
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+          ref: ${{ needs.metadata.outputs.sha }}
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: '3.12'
@@ -130,6 +194,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+          ref: ${{ needs.metadata.outputs.sha }}
       - name: Build native AppImage
         run: |
           sudo apt-get update
@@ -152,6 +217,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+          ref: ${{ needs.metadata.outputs.sha }}
       - name: Build Flatpak and manifest ZIP
         run: |
           sudo apt-get update
@@ -170,6 +236,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+          ref: ${{ needs.metadata.outputs.sha }}
           fetch-depth: 0
       - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
         with:
@@ -203,7 +270,7 @@ jobs:
           if-no-files-found: error
 
   publish:
-    if: needs.metadata.outputs.mode == 'release' && github.event_name == 'push' && github.ref_type == 'tag'
+    if: needs.metadata.outputs.mode == 'release' && ((github.event_name == 'push' && github.ref_type == 'tag') || (github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && inputs.mode == 'Build and create Draft release'))
     needs: [metadata, verify]
     runs-on: ubuntu-24.04
     permissions:
@@ -215,6 +282,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+          ref: ${{ needs.metadata.outputs.sha }}
           fetch-depth: 0
       - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
         with:
