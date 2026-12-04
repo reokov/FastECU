@@ -1,8 +1,9 @@
 # CI and release builds
 
-The workflows are repository-independent. The application baseline is C++14;
-Qt 6 retains its toolchain's C++17 requirement. The bridge compatibility check
-intentionally still compiles the three bridge translation units in C++11.
+The workflows are repository-independent. The application baseline is C++17
+for both Qt 5 and Qt 6. The bridge compatibility check intentionally still
+compiles the three bridge translation units in strict C++11, independently of
+the application and the C++17 helper.
 
 ## Build matrix
 
@@ -75,9 +76,16 @@ SDK is too large, split provisioning by target or use a larger isolated runner.
 
 1. Enable Actions in the fork and configure the MXE variables above.
 2. Push a test branch under `ci/` to run the full build matrix before merging
-   the workflow. Once the workflow is on the default branch, use Actions >
-   Release builds > Run workflow to validate a selected branch. Both types
-   of validation runs upload five CI artifacts but never publish a release.
+   the workflow. Enabling Actions does not replay earlier pushes; if no run
+   exists after enabling it, push a new commit on that test branch. On the
+   Actions tab, open the `Release builds` run and inspect the `checks` job,
+   which calls the CI workflow. Without an MXE SDK the Windows jobs fail
+   provisioning, but the Linux jobs can still be tested if `checks` passes.
+   Configure the SDK and rerun failed jobs or push again to validate the
+   complete matrix. Once the workflow is on the default branch, use
+   Actions > Release builds > Run workflow to validate a selected branch.
+   Successful validation runs upload five CI artifacts; the publish job
+   is skipped. Do not create a release tag for a trial run.
 3. Once the workflow is validated, merge the approved contribution. Update
    `software_version` in `file_actions.h` to the intended new version, review
    and commit it. Create a new tag exactly equal to that version on the
