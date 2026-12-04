@@ -55,10 +55,14 @@ in Git history; it is no longer an active release dependency.
 
 Once the workflow is on the default branch, open **Actions → Release builds → Run workflow** and select the branch containing the approved source and workflow.
 
-- **Test build - no release** (default): leave version blank. All seven packages and release notes are built and checked without creating any commits, tags or releases.
-- **Build and create Draft release**: enter the desired version (for example `0.1.0-beta.10`), or leave blank to use `software_version` in the selected commit. This mode requires a branch, not a tag. If the version changes, a bot commit updates only `file_actions.h` on the selected branch and creates the matching tag in one atomic, non-forced push. If unchanged, only the tag is created. All jobs check out the resulting immutable commit SHA. No public release is created automatically.
+- **Test build - no release** (default): enter a version or leave blank to use the current `software_version`. All seven packages and release notes are built and checked. No remote commits, tags, or releases are created.
+- **Build and create Draft release**: enter an unused version (for example `0.1.0-beta.10`) or leave blank to use the current version. All checks must pass before the final job creates the matching tag and a draft release. Publication remains manual.
 
-Select the release branch deliberately: entering a new version authorizes a version commit to that branch. Branch protection and repository write restrictions are respected; if they reject the update, prepare the version through the normal PR process and run with the version already set. Existing tags and releases (including drafts) are rejected. If preparation succeeds but a later job fails, re-run failed jobs; the new commit/tag remain and a fresh manual preparation refuses the existing tag. Do not move or reuse published tags. No PAT or additional token is required when the repository permits the built-in GITHUB_TOKEN writes. Pushes made with that token do not start a second push-triggered release workflow.
+The version field applies to both modes. A different version is materialized as a deterministic, detached commit changing only `file_actions.h`; each job independently recreates and checks the same SHA. The branch is never modified. The release tag points to that exact source commit, so source archives and the Flatpak manifest match the built binaries. In test mode the temporary commit is not pushed; its manifest is for validation, not distribution.
+
+Existing tags and releases (including drafts) are rejected before manual draft builds and checked again at publication. The final job uses the built-in GITHUB_TOKEN with contents:write; all other jobs are read-only. Tag protection and repository write restrictions are respected. If the final job creates a tag and then fails before creating a release, rerun failed jobs: the matching tag is accepted without modification. If a partial draft already exists, inspect it rather than automatically overwriting it. Do not move or reuse published tags.
+
+For testing in a fork without modifying its existing default branch, the owner can temporarily select the candidate branch as the default in repository Settings, then restore the original default after testing. No merge is needed. A workflow absent from the default branch cannot be manually dispatched.
 
 ## Validate the full release before merge
 

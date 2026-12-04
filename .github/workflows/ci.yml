@@ -9,6 +9,10 @@ on:
         type: string
         required: false
         default: ''
+      version:
+        type: string
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -26,7 +30,13 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-          ref: ${{ inputs.source_sha || github.sha }}
+          ref: ${{ github.sha }}
+      - name: Prepare exact versioned source for release checks
+        if: inputs.source_sha != ''
+        env:
+          BUILD_VERSION: ${{ inputs.version }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+        run: python3 -B deployment/ci/prepare_release.py source --version="$BUILD_VERSION" --expected "$SOURCE_SHA"
       - name: Install build dependencies
         run: |
           sudo apt-get update

@@ -29,7 +29,8 @@ class PrepareTest(unittest.TestCase):
         self.git('config', 'core.autocrlf', 'false')
         self.original = f'// fixture\r\nQString software_version = "{VERSION}";\r\n'.encode()
         (self.root / 'file_actions.h').write_bytes(self.original)
-        self.git('add', 'file_actions.h')
+        (self.root / '.gitattributes').write_text('file_actions.h -text\n')
+        self.git('add', 'file_actions.h', '.gitattributes')
         self.git('commit', '-m', 'base')
         self.base = self.git('rev-parse', 'HEAD')
         subprocess.run(['git', 'init', '--bare', str(self.remote)], check=True,
@@ -37,11 +38,8 @@ class PrepareTest(unittest.TestCase):
         self.git('remote', 'add', 'origin', str(self.remote))
         self.git('push', 'origin', f'HEAD:{BRANCH}')
         self.git('checkout', '--detach', self.base)
-        floor = patch.object(prepare_release, 'HISTORY_FLOOR', self.base)
         absent = patch.object(prepare_release, 'ensure_release_absent')
-        floor.start()
         self.absent = absent.start()
-        self.addCleanup(floor.stop)
         self.addCleanup(absent.stop)
 
     def git(self, *args):
@@ -51,74 +49,92 @@ class PrepareTest(unittest.TestCase):
         result = self.git('ls-remote', '--refs', 'origin', ref)
         return result.split('\t')[0] if result else None
 
-    def prepare(self, version='', branch=BRANCH, sha=None):
-        return prepare_release.prepare(self.root, branch, sha or self.base,
-                                       version, 'fixture/repo')
+    def prepare(self, version='', expected=''):
+        return prepare_release.prepare_source(self.root, version, expected)
 
-    def test_version_bump_commits_only_version_and_creates_tag(self):
-        sha = self.prepare(NEXT)
+    def test_changed_version_deterministic_without_remote_mutation(self):
+        version, sha = self.prepare(NEXT)
+        self.assertEqual(version, NEXT)
         self.assertNotEqual(sha, self.base)
         self.assertEqual(self.git('rev-parse', 'HEAD^'), self.base)
         self.assertEqual(self.git('diff', '--name-only', self.base, sha), 'file_actions.h')
-        self.assertEqual((self.root / 'file_actions.h').read_bytes(),
+        self.assertEqual(prepare_release.git_bytes(self.root, 'show', 'HEAD:file_actions.h'),
                          self.original.replace(VERSION.encode(), NEXT.encode()))
-        self.assertEqual(self.remote_ref(BRANCH), sha)
-        self.assertEqual(self.remote_ref('refs/tags/' + NEXT), sha)
-        self.absent.assert_called_once_with('fixture/repo', NEXT)
-
-    def test_blank_or_same_version_tags_without_commit(self):
-        for requested in ('', VERSION):
-            with self.subTest(requested=requested):
-                self.assertEqual(self.prepare(requested), self.base)
-                self.assertEqual(self.remote_ref(BRANCH), self.base)
-                self.assertEqual(self.remote_ref('refs/tags/' + VERSION), self.base)
-                self.git('push', 'origin', ':refs/tags/' + VERSION)
-
-    def test_existing_tag_rejected_without_branch_change(self):
-        self.git('push', 'origin', f'HEAD:refs/tags/{NEXT}')
-        with self.assertRaisesRegex(ValueError, 'Tag .* already exists'):
-            self.prepare(NEXT)
         self.assertEqual(self.remote_ref(BRANCH), self.base)
+        self.assertIsNone(self.remote_ref('refs/tags/' + NEXT))
+        # Simulate another runner with different checkout conversion and identity.
+        self.git('checkout', '--detach', self.base)
+        self.git('config', 'core.autocrlf', 'true')
+        self.git('config', 'user.name', 'Different runner')
+        self.git('config', 'user.email', 'different@example.invalid')
+        self.assertEqual(self.prepare(NEXT, sha), (NEXT, sha))
+
+    def test_shallow_and_full_checkouts_produce_same_commit(self):
+        _, expected = self.prepare(NEXT)
+        with tempfile.TemporaryDirectory() as tmp:
+            clone = Path(tmp) / 'clone'
+            subprocess.run(['git', 'clone', '--depth=1', '--branch=candidate',
+                            self.remote.as_uri(), str(clone)], check=True,
+                           capture_output=True)
+            self.assertEqual(prepare_release.git(clone, 'rev-parse', '--is-shallow-repository'), 'true')
+            self.assertEqual(prepare_release.prepare_source(clone, NEXT, expected), (NEXT, expected))
+
+    def test_blank_or_same_version_does_not_create_commit_or_tag(self):
+        for requested in ('', VERSION):
+            self.assertEqual(self.prepare(requested), (VERSION, self.base))
+        self.assertEqual(self.remote_ref(BRANCH), self.base)
+        self.assertIsNone(self.remote_ref('refs/tags/' + VERSION))
+
+    def test_invalid_input_and_wrong_sha_rejected(self):
+        for value in ('v1.2.3', '1.2', '1.2.3\nmode=release', '1.2.3/evil'):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                self.prepare(value)
+        with self.assertRaisesRegex(ValueError, 'differs from metadata'):
+            self.prepare(NEXT, '0' * 40)
+        self.assertEqual(self.git('rev-parse', 'HEAD'), self.base)
+        self.assertEqual(self.remote_ref(BRANCH), self.base)
+
+    def test_dirty_tracked_checkout_rejected(self):
+        (self.root / 'file_actions.h').write_bytes(b'changed')
+        with self.assertRaisesRegex(ValueError, 'clean tracked checkout'):
+            self.prepare(NEXT)
+
+    def test_manual_publication_creates_only_exact_tag_and_allows_retry(self):
+        _, sha = self.prepare(NEXT)
+        prepare_release.check_new_release(self.root, 'fixture/repo', NEXT)
+        self.assertIsNone(self.remote_ref('refs/tags/' + NEXT))
+        for _ in range(2):
+            prepare_release.prepare_publication(self.root, 'fixture/repo', sha, True)
+            self.assertEqual(self.remote_ref('refs/tags/' + NEXT), sha)
+            self.assertEqual(self.remote_ref(BRANCH), self.base)
+        with self.assertRaisesRegex(ValueError, 'already exists'):
+            prepare_release.check_new_release(self.root, 'fixture/repo', NEXT)
+
+    def test_other_tag_never_rewritten(self):
+        self.git('push', 'origin', f'HEAD:refs/tags/{NEXT}')
+        _, sha = self.prepare(NEXT)
+        with self.assertRaisesRegex(ValueError, 'Remote tag moved'):
+            prepare_release.prepare_publication(self.root, 'fixture/repo', sha, True)
         self.assertEqual(self.remote_ref('refs/tags/' + NEXT), self.base)
 
-    def test_existing_draft_or_api_failure_rejected(self):
+    def test_existing_release_or_api_error_blocks_tag_creation(self):
+        _, sha = self.prepare(NEXT)
         for error in (ValueError('Release already exists'),
                       subprocess.CalledProcessError(1, ['gh'])):
             self.absent.side_effect = error
             with self.assertRaises(type(error)):
-                self.prepare(NEXT)
-            self.assertEqual(self.remote_ref(BRANCH), self.base)
+                prepare_release.prepare_publication(self.root, 'fixture/repo', sha, True)
             self.assertIsNone(self.remote_ref('refs/tags/' + NEXT))
+            self.assertEqual(self.remote_ref(BRANCH), self.base)
 
-    def test_invalid_versions_and_refs_rejected(self):
-        for value in ('v1.2.3', '1.2', '1.2.3\nmode=release', '1.2.3/evil'):
-            with self.subTest(value=value), self.assertRaises(ValueError):
-                self.prepare(value)
-        with self.assertRaisesRegex(ValueError, 'requires a branch'):
-            self.prepare(NEXT, 'refs/tags/1.2.3')
-        with self.assertRaisesRegex(ValueError, 'dispatched commit'):
-            self.prepare(NEXT, sha='0' * 40)
+    def test_tag_trigger_needs_matching_existing_tag(self):
+        with self.assertRaisesRegex(ValueError, 'Remote tag moved'):
+            prepare_release.prepare_publication(self.root, 'fixture/repo', self.base)
+        self.git('-c', 'tag.gpgsign=false', 'tag', '-a', VERSION, '-m', 'fixture')
+        self.git('push', 'origin', 'refs/tags/' + VERSION)
+        prepare_release.prepare_publication(self.root, 'fixture/repo', self.base)
+        self.assertEqual(prepare_release.tag_sha(self.root, VERSION), self.base)
         self.assertEqual(self.remote_ref(BRANCH), self.base)
-
-    def test_moved_branch_rejected(self):
-        self.git('commit', '--allow-empty', '-m', 'advance')
-        advanced = self.git('rev-parse', 'HEAD')
-        self.git('push', 'origin', f'HEAD:{BRANCH}')
-        self.git('checkout', '--detach', self.base)
-        with self.assertRaisesRegex(ValueError, 'branch moved'):
-            self.prepare(NEXT)
-        self.assertEqual(self.remote_ref(BRANCH), advanced)
-        self.assertIsNone(self.remote_ref('refs/tags/' + NEXT))
-
-    def test_atomic_push_does_not_create_tag_if_branch_rejected(self):
-        # Simulate a protected branch in a local bare remote.
-        hook = self.remote / 'hooks' / 'update'
-        hook.write_text('#!/bin/sh\ncase "$1" in refs/heads/*) exit 1;; esac\nexit 0\n')
-        hook.chmod(0o755)
-        with self.assertRaises(subprocess.CalledProcessError):
-            self.prepare(NEXT)
-        self.assertEqual(self.remote_ref(BRANCH), self.base)
-        self.assertIsNone(self.remote_ref('refs/tags/' + NEXT))
 
 
 class ReleaseLookupTest(unittest.TestCase):
