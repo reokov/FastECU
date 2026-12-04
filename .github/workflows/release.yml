@@ -14,7 +14,7 @@ on:
           - Test build - no release
           - Build and create Draft release
       version:
-        description: 'Version for both modes (blank = software_version in file_actions.h)'
+        description: 'Version (optional, defaults to source version)'
         type: string
         required: false
         default: ''
