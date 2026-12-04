@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  push:
+    branches: [master, develop]
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  linux-qt5:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential qtbase5-dev qt5-qmake \
+            libqt5charts5-dev libqt5serialport5-dev libqt5remoteobjects5-dev \
+            libqt5websockets5-dev libssl-dev libgl-dev zip
+      - name: Offline regressions
+        run: |
+          python3 tests/test_j2534_bridge_offline.py
+          python3 tests/test_j2534_responsive_read.py
+          python3 tests/test_j2534_mxe_layout.py
+          python3 tests/hitachi_prewrite/run_tests.py
+          python3 tests/ecu_logger/run_tests.py
+          python3 tests/test_release_assets.py
+      - name: Build Qt 5 application and native tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          qmake=/usr/lib/qt5/bin/qmake
+          "$qmake" -v
+          g++ --version
+          mkdir -p "$RUNNER_TEMP/fastecu-build"
+          cd "$RUNNER_TEMP/fastecu-build"
+          "$qmake" "$GITHUB_WORKSPACE/FastECU.pro" CONFIG+=release CONFIG-=debug_and_release
+          make -j2
+          ./FastECU --help
+          for spec in tests/user_paths_test.pro tests/ecu_logger/xml_test.pro; do
+            dir="${spec##*/}"
+            dir="${dir%.pro}"
+            mkdir -p "$RUNNER_TEMP/$dir"
+            cd "$RUNNER_TEMP/$dir"
+            "$qmake" "$GITHUB_WORKSPACE/$spec" CONFIG+=release CONFIG-=debug_and_release
+            make -j2
+            if [[ "$dir" == xml_test ]]; then ./ecu_logger_xml_test; else ./user_paths_test; fi
+          done

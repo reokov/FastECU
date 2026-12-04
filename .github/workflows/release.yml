@@ -1,0 +1,174 @@
+name: Release builds
+
+on:
+  push:
+    branches: ['ci/**']
+    tags: ['[0-9]*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  metadata:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.value }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - id: version
+        run: |
+          version=$(python3 deployment/release_assets.py version)
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "$version" ]]; then
+            echo "Release tag must equal software_version ($version)" >&2
+            exit 1
+          fi
+          echo "value=$version" >> "$GITHUB_OUTPUT"
+
+  checks:
+    uses: ./.github/workflows/ci.yml
+
+  windows:
+    needs: [metadata, checks]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: ['32', '64']
+    env:
+      VERSION: ${{ needs.metadata.outputs.version }}
+      ARCH: ${{ matrix.arch }}
+      JOBS: '2'
+      MXE_SDK_URL: ${{ vars.MXE_SDK_URL }}
+      MXE_SDK_SHA256: ${{ vars.MXE_SDK_SHA256 }}
+      MXE_DIR: ${{ vars.MXE_SDK_PREFIX || '/opt/fastecu-mxe' }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Install pinned MXE SDK
+        run: bash deployment/ci/install_mxe.sh
+      - name: Qt 5 x86 compatibility build (not a release asset)
+        if: matrix.arch == '32'
+        run: bash deployment/build_windows.sh qt5 32 "$MXE_DIR"
+      - name: Qt 6 Windows build and package
+        run: |
+          args=(qt6 "$ARCH" "$MXE_DIR")
+          if [[ "$ARCH" == 64 ]]; then args+=(--j2534-bridge); fi
+          bash deployment/build_windows.sh "${args[@]}"
+          python3 deployment/release_assets.py windows "$ARCH"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: release-win${{ matrix.arch }}
+          path: deployment/dist/FastECU-${{ needs.metadata.outputs.version }}-win${{ matrix.arch }}-qt6.zip
+          if-no-files-found: error
+
+  appimage:
+    needs: [metadata, checks]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    env:
+      ARCH: ${{ matrix.arch }}
+      QT_VERSION: '6.9.3'
+      JOBS: '2'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Build native AppImage
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends podman uidmap fuse-overlayfs slirp4netns wget file
+          bash deployment/build_linux_appimage.sh "$ARCH"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: release-linux-${{ matrix.arch }}
+          path: deployment/dist/FastECU-${{ needs.metadata.outputs.version }}-linux-${{ matrix.arch }}.AppImage
+          if-no-files-found: error
+
+  flatpak:
+    needs: [metadata, checks]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      RELEASE_REPOSITORY: ${{ github.repository }}
+      FLATPAK_NO_FUSE: '1'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Build Flatpak and manifest ZIP
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends flatpak flatpak-builder zip
+          bash deployment/build_flatpak.sh
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: release-flatpak
+          path: deployment/dist/FastECU-${{ needs.metadata.outputs.version }}-linux-flatpak.zip
+          if-no-files-found: error
+
+  verify:
+    needs: [metadata, windows, appimage, flatpak]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          pattern: release-*
+          path: release-assets
+          merge-multiple: true
+      - name: Validate exact release set and checksums
+        run: python3 deployment/release_assets.py verify release-assets "$GITHUB_REPOSITORY"
+
+  publish:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: [metadata, verify]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_REPO: ${{ github.repository }}
+      VERSION: ${{ needs.metadata.outputs.version }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          pattern: release-*
+          path: release-assets
+          merge-multiple: true
+      - name: Create a new draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 deployment/release_assets.py verify release-assets "$GITHUB_REPOSITORY"
+          remote=$(git ls-remote --exit-code origin "refs/tags/$VERSION" "refs/tags/$VERSION^{}")
+          tag_sha=$(awk '/\^\{\}$/ {peeled=$1} !/\^\{\}$/ {direct=$1} END {print (peeled ? peeled : direct)}' <<< "$remote")
+          [[ "$tag_sha" == "$(git rev-parse HEAD)" ]] || { echo "Remote tag moved during build" >&2; exit 1; }
+          if gh release view "$VERSION" >/dev/null 2>&1; then
+            echo "Release $VERSION already exists; refusing to overwrite" >&2
+            exit 1
+          fi
+          flags=()
+          if [[ "$VERSION" == *-* ]]; then flags+=(--prerelease); fi
+          gh release create "$VERSION" release-assets/* --verify-tag --draft \
+            --title "FastECU $VERSION" --generate-notes "${flags[@]}"
