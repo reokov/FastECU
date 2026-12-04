@@ -6,17 +6,19 @@ for reviewed contributions. Never merge `develop` back into `master`.
 
 ## Current baseline
 
-The fork is synchronized with upstream master `15f8b455f2143c0bac802ba55b0a3bddc59912c0`,
+The `develop` baseline incorporates upstream master `77d7b314e44ce388960b5048c9e843f487dacf2b`,
 including merged PRs #170 (J2534 bridge), #171 (definition resolver), #172
 (ROM workspace), #173 (checksum profiles), #174 (Data Terminal),
-#177 (unified HEX Editor and document-bound checksum/protocol selection)
+#177 (unified HEX Editor and document-bound checksum/protocol selection),
 #178 (Hitachi CAN read/write, J2534 communication and ECU Logger),
-and #179 (J2534 bridge C++11 compilation fix).
+#179 (J2534 bridge C++11 compilation fix), and #181 (CI/CD and automated
+cross-platform draft releases), plus the upstream Melco CVT updates and
+C++17 baseline.
 
 All upstream source, resource and test files are retained byte-for-byte.
 The fork-only development workflow is kept in this document. The original
-R13 combined snapshot remains available at
-`archive/r13-integrated` (f650c4d2669f238e7a667d8a17827c53a8fda797).
+R13 combined snapshot is retained in the development history at commit
+`f650c4d2669f238e7a667d8a17827c53a8fda797`; its archive branch was removed.
 Earlier experimental Hitachi branches are not part of this baseline.
 
 This synchronization verifies source-tree identity; it does not constitute
