@@ -95,12 +95,14 @@ def verify_flatpak(path, repository, release_version):
 def verify_release(dist, release_version, repository):
     stem = f'FastECU-{release_version}-'
     paths = {name: dist / (stem + name) for name in (
+        'win32-qt5.zip', 'win64-qt5.zip',
         'win32-qt6.zip', 'win64-qt6.zip', 'linux-x86_64.AppImage',
         'linux-aarch64.AppImage', 'linux-flatpak.zip')}
     if set(dist.iterdir()) != set(paths.values()) or not all(p.is_file() for p in paths.values()):
-        raise ValueError('Expected exactly five release assets')
-    verify_windows(paths['win32-qt6.zip'], '32')
-    verify_windows(paths['win64-qt6.zip'], '64')
+        raise ValueError('Expected exactly seven release assets')
+    for qt in ('5', '6'):
+        for arch in ('32', '64'):
+            verify_windows(paths[f'win{arch}-qt{qt}.zip'], arch)
     verify_appimage(paths['linux-x86_64.AppImage'], 62)
     verify_appimage(paths['linux-aarch64.AppImage'], 183)
     verify_flatpak(paths['linux-flatpak.zip'], repository, release_version)

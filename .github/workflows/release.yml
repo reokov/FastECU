@@ -2,8 +2,8 @@ name: Release builds
 
 on:
   push:
-    tags: ['[0-9]*', 'ci-test-*']
-  workflow_dispatch:
+    tags: ['[0-9]*', 'sdk-prepare-*']
+  workflow_dispatch: # Prepare SDKs only, from the default branch.
 
 permissions:
   contents: read
@@ -15,61 +15,155 @@ concurrency:
 jobs:
   metadata:
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
     outputs:
       version: ${{ steps.version.outputs.value }}
+      sdk_run_id: ${{ steps.version.outputs.sdk_run_id }}
+      mode: ${{ steps.version.outputs.mode }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+          fetch-depth: 0
       - id: version
+        shell: bash
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          SDK_RUN_ID: ${{ vars.WINDOWS_SDK_RUN_ID }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           version=$(python3 deployment/release_assets.py version)
-          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != ci-test-* && "$GITHUB_REF_NAME" != "$version" ]]; then
+          echo "value=$version" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            [[ "$GITHUB_REF" == "refs/heads/$DEFAULT_BRANCH" ]] || {
+              echo "Prepare SDKs only from the reviewed default branch" >&2; exit 1;
+            }
+            echo "mode=prepare" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" == sdk-prepare-* ]]; then
+            echo "mode=prepare" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [[ "$GITHUB_EVENT_NAME" != push || "$GITHUB_REF_TYPE" != tag || "$GITHUB_REF_NAME" != "$version" ]]; then
             echo "Release tag must equal software_version ($version)" >&2
             exit 1
           fi
-          echo "value=$version" >> "$GITHUB_OUTPUT"
+          [[ "$SDK_RUN_ID" =~ ^[1-9][0-9]*$ ]] || {
+            echo "Set WINDOWS_SDK_RUN_ID to a successful SDK preparation run" >&2; exit 1;
+          }
+          sdk_run=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SDK_RUN_ID")
+          sdk_sha=$(jq -er --arg repo "$GITHUB_REPOSITORY" --arg branch "$DEFAULT_BRANCH" '
+            select(.status == "completed" and .conclusion == "success" and
+              .head_repository.full_name == $repo and
+              (.path | split("@")[0]) == ".github/workflows/release.yml" and
+              ((.event == "workflow_dispatch" and .head_branch == $branch) or
+               (.event == "push" and ((.head_branch // "") | startswith("sdk-prepare-"))))) |
+            .head_sha | select(test("^[0-9a-f]{40}$"))' <<< "$sdk_run")
+          git merge-base --is-ancestor "$sdk_sha" HEAD || {
+            echo "SDK preparation commit is not an ancestor of the release" >&2; exit 1;
+          }
+          echo "sdk_run_id=$SDK_RUN_ID" >> "$GITHUB_OUTPUT"
+          echo "mode=release" >> "$GITHUB_OUTPUT"
 
   checks:
+    needs: metadata
     uses: ./.github/workflows/ci.yml
 
   windows:
     needs: [metadata, checks]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    name: Qt ${{ matrix.qt }} / Windows x${{ matrix.arch }}
+    runs-on: windows-2025
+    permissions:
+      contents: read
+      actions: read
+    timeout-minutes: 350
     strategy:
       fail-fast: false
       matrix:
+        qt: ['5', '6']
         arch: ['32', '64']
-    env:
-      VERSION: ${{ needs.metadata.outputs.version }}
-      ARCH: ${{ matrix.arch }}
-      JOBS: '2'
-      MXE_SDK_URL: ${{ vars.MXE_SDK_URL }}
-      MXE_SDK_SHA256: ${{ vars.MXE_SDK_SHA256 }}
-      MXE_DIR: ${{ vars.MXE_SDK_PREFIX || '/opt/fastecu-mxe' }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - name: Install pinned MXE SDK
-        run: bash deployment/ci/install_mxe.sh
-      - name: Qt 5 x86 compatibility build (not a release asset)
-        if: matrix.arch == '32'
-        run: bash deployment/build_windows.sh qt5 32 "$MXE_DIR"
-      - name: Qt 6 Windows build and package
-        run: |
-          args=(qt6 "$ARCH" "$MXE_DIR")
-          if [[ "$ARCH" == 64 ]]; then args+=(--j2534-bridge); fi
-          bash deployment/build_windows.sh "${args[@]}"
-          python3 deployment/release_assets.py windows "$ARCH"
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
-          name: release-win${{ matrix.arch }}
-          path: deployment/dist/FastECU-${{ needs.metadata.outputs.version }}-win${{ matrix.arch }}-qt6.zip
+          python-version: '3.12'
+      - name: Prepare short work path and check build configuration
+        shell: pwsh
+        run: |
+          $work = Join-Path ([System.IO.Path]::GetPathRoot($env:RUNNER_TEMP)) "fv"
+          "FASTECU_VCPKG_WORK=$work" >> $env:GITHUB_ENV
+          $cache = Join-Path $env:RUNNER_TEMP "fastecu-vcpkg-cache"
+          "VCPKG_CACHE_DIR=$cache" >> $env:GITHUB_ENV
+          New-Item -ItemType Directory -Force $cache | Out-Null
+          python tests/test_windows_vcpkg.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        if: needs.metadata.outputs.mode == 'release'
+        with:
+          name: sdk-qt${{ matrix.qt }}-win${{ matrix.arch }}
+          path: ${{ env.VCPKG_CACHE_DIR }}
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: ${{ needs.metadata.outputs.sdk_run_id }}
+      - name: Prepare SDK packages (no application build)
+        if: needs.metadata.outputs.mode == 'prepare'
+        shell: pwsh
+        run: |
+          python deployment/ci/build_windows_vcpkg.py --prepare-sdk --qt '${{ matrix.qt }}' --arch '${{ matrix.arch }}' --work-root "$env:FASTECU_VCPKG_WORK" --cache "$env:VCPKG_CACHE_DIR"
+          exit $LASTEXITCODE
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: needs.metadata.outputs.mode == 'prepare'
+        with:
+          name: sdk-qt${{ matrix.qt }}-win${{ matrix.arch }}
+          path: ${{ env.VCPKG_CACHE_DIR }}
           if-no-files-found: error
+          compression-level: 0
+          retention-days: 90
+      - name: Restore prepared SDK and build/test FastECU
+        if: needs.metadata.outputs.mode == 'release'
+        shell: pwsh
+        run: |
+          python deployment/ci/build_windows_vcpkg.py --require-cache --qt '${{ matrix.qt }}' --arch '${{ matrix.arch }}' --work-root "$env:FASTECU_VCPKG_WORK" --cache "$env:VCPKG_CACHE_DIR" --output "$env:GITHUB_WORKSPACE/deployment/dist/vcpkg"
+          exit $LASTEXITCODE
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: needs.metadata.outputs.mode == 'release'
+        with:
+          name: release-win${{ matrix.arch }}-qt${{ matrix.qt }}
+          path: deployment/dist/vcpkg/FastECU-${{ needs.metadata.outputs.version }}-win${{ matrix.arch }}-qt${{ matrix.qt }}.zip
+          if-no-files-found: error
+      - name: Collect Windows diagnostics
+        if: ${{ always() && !cancelled() }}
+        shell: pwsh
+        run: |
+          $dest = Join-Path $env:GITHUB_WORKSPACE "windows-diagnostics"
+          New-Item -ItemType Directory -Force $dest | Out-Null
+          if ($env:FASTECU_VCPKG_WORK) {
+            $src = Join-Path $env:FASTECU_VCPKG_WORK "v/buildtrees"
+            if (Test-Path $src) {
+              Get-ChildItem -LiteralPath $src -Recurse -File -Filter '*.log' | ForEach-Object {
+                $relative = [System.IO.Path]::GetRelativePath($src, $_.FullName)
+                $target = Join-Path $dest (Join-Path "buildtrees" $relative)
+                New-Item -ItemType Directory -Force (Split-Path -Parent $target) | Out-Null
+                Copy-Item -LiteralPath $_.FullName -Destination $target
+              }
+            }
+          }
+          $imports = Join-Path $env:GITHUB_WORKSPACE "deployment/dist/vcpkg/pe-imports.txt"
+          if (Test-Path $imports) { Copy-Item -LiteralPath $imports -Destination $dest }
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: ${{ always() && !cancelled() }}
+        with:
+          name: windows-diagnostics-qt${{ matrix.qt }}-win${{ matrix.arch }}
+          path: windows-diagnostics/
+          if-no-files-found: warn
 
   appimage:
+    if: needs.metadata.outputs.mode == 'release'
     needs: [metadata, checks]
     strategy:
       fail-fast: false
@@ -101,6 +195,7 @@ jobs:
           if-no-files-found: error
 
   flatpak:
+    if: needs.metadata.outputs.mode == 'release'
     needs: [metadata, checks]
     runs-on: ubuntu-24.04
     timeout-minutes: 120
@@ -123,6 +218,7 @@ jobs:
           if-no-files-found: error
 
   verify:
+    if: needs.metadata.outputs.mode == 'release'
     needs: [metadata, windows, appimage, flatpak]
     runs-on: ubuntu-24.04
     steps:
@@ -138,7 +234,7 @@ jobs:
         run: python3 deployment/release_assets.py verify release-assets "$GITHUB_REPOSITORY"
 
   publish:
-    if: github.event_name == 'push' && github.ref_type == 'tag' && !startsWith(github.ref_name, 'ci-test-')
+    if: needs.metadata.outputs.mode == 'release' && github.event_name == 'push' && github.ref_type == 'tag'
     needs: [metadata, verify]
     runs-on: ubuntu-24.04
     permissions:
@@ -146,10 +242,12 @@ jobs:
     env:
       GH_REPO: ${{ github.repository }}
       VERSION: ${{ needs.metadata.outputs.version }}
+      SDK_RUN_ID: ${{ needs.metadata.outputs.sdk_run_id }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
         with:
           pattern: release-*
@@ -167,7 +265,21 @@ jobs:
             echo "Release $VERSION already exists; refusing to overwrite" >&2
             exit 1
           fi
+          python3 deployment/ci/generate_release_notes.py \
+            --head HEAD --github-repo "$GITHUB_REPOSITORY" \
+            --auto-previous-release --output RELEASE_NOTES.md
+          cat >> RELEASE_NOTES.md <<'EOF'
+
+          ## Build validation
+
+          - PR regression suites and native Linux Qt tests: passed in this release run.
+          - Windows Qt 5.15.19 and Qt 6.12.0, x86 and x64: compiled and passed native Qt tests, PE checks and clean-PATH startup checks on a Windows runner.
+          - Linux x86_64 and aarch64 AppImages and local Flatpak build: completed.
+          - All seven release packages passed structural validation.
+          - Windows 7 compatibility requires separate VM acceptance. ECU hardware and full GUI acceptance are not established by this workflow.
+          EOF
+          printf '\n- Prepared Windows SDK run: https://github.com/%s/actions/runs/%s\n' "$GITHUB_REPOSITORY" "$SDK_RUN_ID" >> RELEASE_NOTES.md
           flags=()
           if [[ "$VERSION" == *-* ]]; then flags+=(--prerelease); fi
           gh release create "$VERSION" release-assets/* --verify-tag --draft \
-            --title "FastECU $VERSION" --generate-notes "${flags[@]}"
+            --title "FastECU $VERSION" --notes-file RELEASE_NOTES.md "${flags[@]}"

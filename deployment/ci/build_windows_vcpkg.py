@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Experimental native Windows static builds. No MXE or private SDK needed."""
+"""Prepare static Windows SDK packages, or build FastECU from a prepared cache."""
 import argparse
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -23,6 +24,38 @@ GCC_ASSETS = {
            'cd21f5b1fd07ca87aa02c6c48537eb8791a441393ca03f1b88ebce53987512c1', 'mingw64', 'x86_64'),
 }
 QT_VERSIONS = {'5': '5.15.19', '6': '6.12.0'}
+
+# The pinned Qt 5 port unconditionally fixes both Makefiles, even when the
+# overlay triplet requests only Release. Patch the recipe before Vcpkg hashes
+# and builds it; do not mutate installed files after binary-cache restoration.
+QT5_RECIPE = 'ports/qt5-base/cmake/qt_build_submodule.cmake'
+QT5_ORIGINAL = (
+    '    qt_fix_makefile_install("${CURRENT_BUILDTREES_DIR}/${TARGET_TRIPLET}-dbg/")\n'
+    '    qt_fix_makefile_install("${CURRENT_BUILDTREES_DIR}/${TARGET_TRIPLET}-rel/")\n'
+)
+QT5_FIXED = (
+    '    if(NOT DEFINED VCPKG_BUILD_TYPE OR VCPKG_BUILD_TYPE STREQUAL "debug")\n'
+    '        qt_fix_makefile_install("${CURRENT_BUILDTREES_DIR}/${TARGET_TRIPLET}-dbg/")\n'
+    '    endif()\n'
+    '    if(NOT DEFINED VCPKG_BUILD_TYPE OR VCPKG_BUILD_TYPE STREQUAL "release")\n'
+    '        qt_fix_makefile_install("${CURRENT_BUILDTREES_DIR}/${TARGET_TRIPLET}-rel/")\n'
+    '    endif()\n'
+)
+
+
+def patch_qt5_recipe(vcpkg):
+    path = vcpkg / QT5_RECIPE
+    text = path.read_text(encoding='utf-8')
+    if text.count(QT5_ORIGINAL) != 1:
+        raise ValueError(f'Unexpected pinned Qt 5 recipe: {path}')
+    path.write_text(text.replace(QT5_ORIGINAL, QT5_FIXED), encoding='utf-8', newline='\n')
+
+
+def recipe_patches(qt):
+    # Qt 6 never sees the Qt 5-only patch, and its cache identity stays separate.
+    if qt == '5':
+        return {QT5_RECIPE: hashlib.sha256(QT5_FIXED.encode('utf-8')).hexdigest()}
+    return {}
 
 
 def run(args, cwd=None, env=None, capture=False, timeout=None, expected=0, echo_output=True):
@@ -110,7 +143,76 @@ def provision_compiler(work, arch):
     return bin_dir, env
 
 
-def install_sdk(work, cache, arch, qt, env):
+def install_command(vcpkg, overlay, arch, qt, require_cache):
+    name = triplet_name(arch)
+    args = [vcpkg / 'vcpkg.exe', 'install', *packages(qt), '--classic',
+            '--triplet=' + name, '--host-triplet=' + name, '--overlay-triplets=' + str(overlay),
+            '--clean-buildtrees-after-build', '--clean-packages-after-build']
+    if require_cache:
+        args.append('--only-binarycaching')
+    return args
+
+
+MANIFEST_NAME = 'sdk-manifest.json'
+
+
+def cache_manifest(cache, arch, qt):
+    archives = {p.relative_to(cache).as_posix(): sha256(p)
+                for p in sorted(cache.rglob('*.zip')) if p.is_file()}
+    if not archives:
+        raise ValueError('Prepared SDK binary cache contains no package archives')
+    return {'schema': 1, 'qt': QT_VERSIONS[qt], 'arch': arch,
+            'vcpkg': VCPKG_COMMIT, 'gcc_sha256': GCC_ASSETS[arch][1],
+            'triplet': triplet_text(arch, qt), 'requested_ports': packages(qt),
+            'recipe_patches': recipe_patches(qt), 'packages': archives}
+
+
+def write_cache_manifest(cache, arch, qt):
+    manifest = cache_manifest(cache, arch, qt)
+    (cache / MANIFEST_NAME).write_text(json.dumps(manifest, sort_keys=True, indent=2) + '\n',
+                                      encoding='utf-8')
+
+
+def verify_cache_manifest(cache, arch, qt):
+    manifest = json.loads((cache / MANIFEST_NAME).read_text(encoding='utf-8'))
+    if manifest != cache_manifest(cache, arch, qt):
+        raise ValueError('Prepared SDK cache is incompatible or its package hashes differ')
+
+
+def configure_qmake(prefix, qt, env):
+    # Match the pinned Vcpkg port's vcpkg_qmake_configure procedure: expand
+    # its release template with the current target/host installed prefix.
+    # A bare qmake -query can resolve the relocated tools directory instead.
+    tools = prefix / 'tools' / ('qt5' if qt == '5' else 'Qt6')
+    qmake = tools / 'bin' / 'qmake.exe'
+    if not qmake.is_file():
+        raise FileNotFoundError(qmake)
+    template = tools / 'qt_release.conf'
+    content = template.read_text(encoding='utf-8-sig')
+    # Both host and target are the same native triplet in this workflow.
+    for key in ('CURRENT_INSTALLED_DIR', 'CURRENT_HOST_INSTALLED_DIR'):
+        content = content.replace('${' + key + '}', prefix.as_posix())
+    if re.search(r'\$\{[^}]+\}|@[A-Za-z_][A-Za-z0-9_]*@', content):
+        raise ValueError(f'Unresolved variable in {template}')
+    conf = qmake.parent / 'qt.conf'
+    conf.write_text(content, encoding='utf-8')
+    env['PATH'] = os.pathsep.join([str(qmake.parent), str(prefix / 'bin'), env['PATH']])
+    def query(key):
+        # Qt 5 recognizes -query only as the leading mode argument.
+        return run([qmake, '-query', '-qtconf', conf, key], env=env, capture=True)
+    if query('QT_VERSION') != QT_VERSIONS[qt]:
+        raise ValueError('Unexpected Qt version')
+    expected = {'QT_INSTALL_PREFIX': prefix,
+                'QT_INSTALL_LIBS': prefix / 'lib',
+                'QT_INSTALL_HEADERS': prefix / 'include' / ('qt5' if qt == '5' else 'Qt6')}
+    for key, path in expected.items():
+        actual = query(key)
+        if Path(actual).resolve() != path.resolve() or not path.is_dir():
+            raise ValueError(f'{key}: expected {path}, got {actual}')
+    return qmake
+
+
+def install_sdk(work, cache, arch, qt, env, require_cache):
     vcpkg = work / 'v'
     if not (vcpkg / '.git').is_dir():
         vcpkg.mkdir(exist_ok=True)
@@ -121,6 +223,8 @@ def install_sdk(work, cache, arch, qt, env):
         run(['git', 'checkout', '--detach', 'FETCH_HEAD'], cwd=vcpkg)
     if run(['git', 'rev-parse', 'HEAD'], cwd=vcpkg, capture=True) != VCPKG_COMMIT:
         raise ValueError('Unexpected Vcpkg revision')
+    if qt == '5':
+        patch_qt5_recipe(vcpkg)
     run(['cmd.exe', '/d', '/c', 'bootstrap-vcpkg.bat', '-disableMetrics'], cwd=vcpkg, env=env)
     name = triplet_name(arch)
     overlay = work / 'triplets'
@@ -129,19 +233,11 @@ def install_sdk(work, cache, arch, qt, env):
     cache.mkdir(parents=True, exist_ok=True)
     env.update(VCPKG_ROOT=str(vcpkg), VCPKG_DEFAULT_TRIPLET=name,
                VCPKG_DEFAULT_HOST_TRIPLET=name, VCPKG_DISABLE_METRICS='1',
-               VCPKG_BINARY_SOURCES=f'clear;files,{cache},readwrite', VCPKG_MAX_CONCURRENCY='2')
-    run([vcpkg / 'vcpkg.exe', 'install', *packages(qt), '--classic',
-         '--triplet=' + name, '--host-triplet=' + name, '--overlay-triplets=' + str(overlay),
-         '--clean-buildtrees-after-build', '--clean-packages-after-build'], cwd=vcpkg, env=env)
+               VCPKG_BINARY_SOURCES=f'clear;files,{cache},' + ('read' if require_cache else 'readwrite'),
+               VCPKG_MAX_CONCURRENCY='2')
+    run(install_command(vcpkg, overlay, arch, qt, require_cache), cwd=vcpkg, env=env)
     prefix = vcpkg / 'installed' / name
-    qmake = prefix / 'tools' / ('qt5' if qt == '5' else 'Qt6') / 'bin' / 'qmake.exe'
-    if not qmake.is_file():
-        raise FileNotFoundError(qmake)
-    env['PATH'] = os.pathsep.join([str(qmake.parent), str(prefix / 'bin'), env['PATH']])
-    if run([qmake, '-query', 'QT_VERSION'], env=env, capture=True) != QT_VERSIONS[qt]:
-        raise ValueError('Unexpected Qt version')
-    if Path(run([qmake, '-query', 'QT_INSTALL_PREFIX'], env=env, capture=True)).resolve() != prefix.resolve():
-        raise ValueError('qmake resolves a different SDK')
+    qmake = configure_qmake(prefix, qt, env)
     for module in ('Core', 'Gui', 'Widgets', 'Xml', 'Charts', 'SerialPort', 'RemoteObjects', 'WebSockets'):
         path = prefix / 'lib' / f'libQt{qt}{module}.a'
         if not path.is_file():
@@ -153,7 +249,7 @@ def install_sdk(work, cache, arch, qt, env):
 
 def build_qmake(qmake, compiler, env, project, build, target, flags=()):
     build.mkdir(parents=True, exist_ok=False)
-    run([qmake, '-spec', 'win32-g++', project, 'CONFIG+=release',
+    run([qmake, '-qtconf', qmake.parent / 'qt.conf', '-spec', 'win32-g++', project, 'CONFIG+=release',
          'CONFIG-=debug_and_release', 'CONFIG+=c++17', 'CONFIG+=static', *flags], cwd=build, env=env)
     run([compiler / 'mingw32-make.exe', '-j2'], cwd=build, env=env)
     candidates = [p for p in build.rglob(target + '.exe') if p.is_file()]
@@ -225,15 +321,29 @@ def main():
     p.add_argument('--arch', required=True, choices=('32', '64'))
     p.add_argument('--work-root', required=True, type=Path)
     p.add_argument('--cache', required=True, type=Path)
-    p.add_argument('--output', required=True, type=Path)
+    mode = p.add_mutually_exclusive_group(required=True)
+    mode.add_argument('--prepare-sdk', action='store_true', help='build SDK packages only')
+    mode.add_argument('--require-cache', action='store_true', help='restore packages only, then build FastECU')
+    p.add_argument('--output', type=Path)
     args = p.parse_args()
+    if args.require_cache and args.output is None:
+        p.error('--require-cache requires --output')
     if os.name != 'nt' or sys.maxsize <= 2**32 or sys.version_info < (3, 11):
         p.error('Run on 64-bit Windows with 64-bit Python 3.11+')
-    work, cache, output = (x.resolve() for x in (args.work_root, args.cache, args.output))
+    work, cache = (x.resolve() for x in (args.work_root, args.cache))
+    if work == cache or work in cache.parents or cache in work.parents:
+        p.error('Work directory and cache must be separate')
+    if args.require_cache:
+        verify_cache_manifest(cache, args.arch, args.qt)
     # A short, dedicated empty work root prevents path-length issues and stale SDKs.
     work.mkdir(parents=True, exist_ok=False)
     compiler, env = provision_compiler(work, args.arch)
-    prefix, qmake = install_sdk(work, cache, args.arch, args.qt, env)
+    prefix, qmake = install_sdk(work, cache, args.arch, args.qt, env, args.require_cache)
+    if args.prepare_sdk:
+        write_cache_manifest(cache, args.arch, args.qt)
+        print('PASS: prepared SDK package cache; FastECU not built.', flush=True)
+        return
+    output = args.output.resolve()
     exe = build_qmake(qmake, compiler, env, ROOT / 'FastECU.pro', work / 'app', 'FastECU',
                       ('CONFIG+=fastecu_vcpkg', 'FASTECU_VCPKG_PREFIX=' + prefix.as_posix()))
     # Native Qt smoke and two existing native tests; no ECU required.

@@ -2,6 +2,7 @@
 """Synthetic release packaging checks; does not compile or run Windows/Linux binaries."""
 import contextlib
 import io
+import shutil
 from pathlib import Path
 import struct
 import sys
@@ -55,7 +56,8 @@ class ReleaseAssetsTest(unittest.TestCase):
         (self.bundle / 'j2534_bridge/j2534_bridge_host.exe').write_bytes(pe('32'))
         for arch in ('32', '64'):
             path = assets.package_windows(self.dist, VERSION, arch, self.license)
-            path.rename(self.out / path.name)
+            path = path.rename(self.out / path.name)
+            shutil.copyfile(path, path.with_name(path.name.replace("-qt6.zip", "-qt5.zip")))
         (self.out / (STEM + 'linux-x86_64.AppImage')).write_bytes(appimage(62))
         (self.out / (STEM + 'linux-aarch64.AppImage')).write_bytes(appimage(183))
         self.flatpak(REPO, VERSION)
@@ -67,10 +69,23 @@ class ReleaseAssetsTest(unittest.TestCase):
     def test_exact_assets(self):
         with contextlib.redirect_stdout(io.StringIO()) as checksums:
             assets.verify_release(self.out, VERSION, REPO)
-        self.assertEqual(len(checksums.getvalue().splitlines()), 5)
+        self.assertEqual(len(checksums.getvalue().splitlines()), 7)
 
     def test_missing_asset(self):
         (self.out / (STEM + 'win32-qt6.zip')).unlink()
+        with self.assertRaises(ValueError):
+            assets.verify_release(self.out, VERSION, REPO)
+
+    def test_missing_legacy_asset(self):
+        (self.out / (STEM + 'win32-qt5.zip')).unlink()
+        with self.assertRaises(ValueError):
+            assets.verify_release(self.out, VERSION, REPO)
+
+    def test_wrong_legacy_architecture(self):
+        path = self.out / (STEM + 'win32-qt5.zip')
+        with zipfile.ZipFile(path, 'w') as archive:
+            archive.writestr('FastECU.exe', pe('64'))
+            archive.writestr('LICENSE', 'fixture license')
         with self.assertRaises(ValueError):
             assets.verify_release(self.out, VERSION, REPO)
 

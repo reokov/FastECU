@@ -3,13 +3,12 @@ name: CI
 on:
   pull_request:
     types: [opened, synchronize, reopened]
-  workflow_dispatch:
   workflow_call:
 
 permissions:
   contents: read
 
-# Cancel superseded PR checks; keep independent manual and release runs.
+# Cancel superseded PR checks; keep independent release runs.
 concurrency:
   group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
@@ -26,8 +25,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends build-essential qtbase5-dev qt5-qmake \
-            libqt5charts5-dev libqt5serialport5-dev libqt5remoteobjects5-dev \
-            libqt5websockets5-dev libssl-dev libgl-dev zip
+            libssl-dev libgl-dev python3-yaml cmake zip
       - name: Offline regressions
         run: |
           python3 tests/test_j2534_bridge_offline.py
@@ -37,18 +35,15 @@ jobs:
           python3 tests/ecu_logger/run_tests.py
           python3 tests/test_release_assets.py
           python3 tests/test_windows_vcpkg.py
-      - name: Build Qt 5 application and native tests
+          python3 tests/test_generate_release_notes.py
+          python3 tests/test_ci_workflows.py
+      - name: Run native Qt 5 tests (no application build)
         env:
           QT_QPA_PLATFORM: offscreen
         run: |
           qmake=/usr/lib/qt5/bin/qmake
           "$qmake" -v
           g++ --version
-          mkdir -p "$RUNNER_TEMP/fastecu-build"
-          cd "$RUNNER_TEMP/fastecu-build"
-          "$qmake" "$GITHUB_WORKSPACE/FastECU.pro" CONFIG+=release CONFIG-=debug_and_release
-          make -j2
-          ./FastECU --help
           for spec in tests/user_paths_test.pro tests/ecu_logger/xml_test.pro; do
             dir="${spec##*/}"
             dir="${dir%.pro}"

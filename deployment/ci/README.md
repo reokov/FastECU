@@ -1,164 +1,111 @@
 # CI and release builds
 
-The workflows are repository-independent. The application baseline is C++17
-for both Qt 5 and Qt 6. The bridge compatibility check intentionally still
-compiles the three bridge translation units in strict C++11, independently of
-the application and the C++17 helper.
+FastECU uses C++17 with Qt 5 and Qt 6. The existing strict C++11 bridge
+regression remains independent of the application standard.
 
-## Build matrix
+## Triggers and responsibilities
 
-`CI` runs offline Hitachi, ECU Logger, J2534 and release packaging checks and
-builds the application and two native Qt tests against the Ubuntu Qt 5 SDK.
-It runs when a PR is opened, updated or reopened, and on manual request,
-with a read-only token. Ordinary branch pushes and merges do not trigger
-standalone CI. A new PR run cancels the superseded run for that PR. This is
-not a full GUI or hardware acceptance test; the existing HEX Editor native
-suite needs separate investigation before it can become a required check.
+| Event | CI tests | SDK preparation | FastECU build | Draft release |
+| --- | --- | --- | --- | --- |
+| Ordinary branch push or merge | No | No | No | No |
+| PR opened, updated or reopened | Yes | No | No | No |
+| Manual Release builds dispatch on the default branch | Yes | Yes | No | No |
+| Explicit `sdk-prepare-*` tag | Yes | Yes | No | No |
+| Version tag matching `software_version` | Yes | No (restore only) | Yes | Yes |
 
-`Release builds` reuses CI and uses existing MXE, AppImage and Flatpak scripts:
+`CI` builds only the standalone regression and native Qt test programs,
+not FastECU. It has a read-only token and cancels superseded PR checks.
+`Release builds` reuses CI. It has separate SDK-preparation and release
+modes; no release is published automatically. Full compilation errors can
+therefore be detected later than PR checks. A successful CI is not a full
+GUI, Windows, or ECU hardware acceptance test.
 
-| Target | SDK | Published asset suffix |
-| --- | --- | --- |
-| Windows x86 | Qt 6.12.0, static MXE | win32-qt6.zip |
-| Windows x64 + x86 J2534 helper | Qt 6.12.0, static MXE | win64-qt6.zip |
-| Linux x86_64 | Qt 6.9.3, Ubuntu 22.04 container | linux-x86_64.AppImage |
-| Linux aarch64 | Qt 6.9.3, Ubuntu 24.04 container | linux-aarch64.AppImage |
-| Flatpak | KDE SDK 6.10 | linux-flatpak.zip |
-| Windows x86 legacy | Qt 5.15.19, static MXE | compile check only |
+## Windows SDK preparation
 
-The Flatpak ZIP contains a manifest, as in previous releases, not a compiled
-Flatpak bundle. The workflow also builds the local Flatpak to validate it.
-The x64 ZIP includes FastECU.exe, LICENSE and j2534_bridge/j2534_bridge_host.exe.
-The release verifier requires exactly the five expected filenames, checks ZIP
-CRC and member lists, PE/ELF architecture headers and manifest repository/tag,
-and logs SHA-256 digests. These are structural checks, not runtime acceptance.
+The four Windows jobs use Vcpkg `a7ec8170916d8c01ce1efc151de2b36aec45702b`
+and SHA-256-pinned MinGW GCC 15.2.0 MSVCRT archives
+(`niXman/mingw-builds-binaries`, `15.2.0-rt_v13-rev1`). They build static,
+release-only SDKs. Qt 5 targets WinAPI 0x0601. The Qt 5 port is patched
+before Vcpkg installation to fix only the selected build configuration's
+Makefile: the pinned recipe otherwise tries to read a nonexistent Debug
+Makefile in release-only mode. Qt 6 uses the unmodified Vcpkg recipe.
+Both Qt versions use the port's explicit release `qt.conf` template, with
+resolved library/header/prefix checks; no Qt installation on PATH is used.
 
-## One-time MXE provisioning (required for Windows jobs)
-
-Provide a trusted, complete prebuilt static MXE SDK for an Ubuntu 24.04 x86_64
-host, with both MinGW targets and the required Qt modules (Core, GUI, Widgets,
-XML, Charts, SerialPort, RemoteObjects, WebSockets and their dependencies),
-OpenSSL and the x86 C++17 compiler for the bridge. The archive must contain
-`usr/` at its root and retain its original absolute installation prefix;
-MXE is not assumed to be relocatable. Record the MXE commit, host distribution,
-compiler and any additional recipes or patches alongside the SDK.
-
-The maintainer reports Fedora 44, MXE commit
-`0c61d76430733c65f7ecc514a0c5aeb814c4b00a`, and 5.9 GiB in
-`~/.mxe/usr`. The two Qt base recipes at this exact commit confirm
-5.15.19 and 6.12.0. The Qt 6 RemoteObjects recipe is not present in that
-checked source tree. The existing Ubuntu 24.04 runner is not assumed to
-be ABI-compatible with a Fedora 44-built SDK. Validate a compatible SDK
-(or a matching Fedora container) and its host dependencies before enabling
-Windows releases. The Fedora container path is not yet implemented.
-A source-only MXE clone is not sufficient.
-
-Example, if the SDK has been built and tested at `/opt/fastecu-mxe`:
-
-```sh
-tar -C /opt/fastecu-mxe -czf mxe-sdk-ubuntu24.04.tar.gz usr
-sha256sum mxe-sdk-ubuntu24.04.tar.gz
-```
-
-Host the archive at a trusted HTTPS location (e.g. a separate toolchain
-release; do not commit large binaries or proprietary DLLs to FastECU). Set
-repository Settings > Secrets and variables > Actions > Variables:
-
-- `MXE_SDK_URL`: HTTPS download URL.
-- `MXE_SDK_SHA256`: SHA-256 of exactly that archive.
-- `MXE_SDK_PREFIX`: original absolute prefix, defaults to `/opt/fastecu-mxe`.
-  A dedicated `/opt/name` or `/home/name/.mxe` is supported.
-
-The SDK archive is verified before extraction on disposable hosted runners.
-The jobs reject missing SDK variables or different Qt versions. They do not
-use a self-hosted runner or run on untrusted pull_request_target events.
-If the host toolchain depends on additional host libraries, the SDK setup
-must be validated and those requirements documented before enabling releases.
-Also check the extracted SDK size against the runner disk budget; if the full
-SDK is too large, split provisioning by target or use a larger isolated runner.
-
-## Run and publish
-
-1. Enable Actions in the fork and configure the MXE variables above.
-2. Open a PR to run the CI checks; updates to an open PR run the checks
-   again. To validate the full matrix before merging, push an explicit
-   `ci-test-*` tag pointing to the candidate commit, for example:
+1. From the reviewed candidate commit, create and push a preparation tag:
 
    ```sh
-   git tag ci-test-cxx17-01
-   git push origin refs/tags/ci-test-cxx17-01
+   git tag sdk-prepare-01
+   git push origin refs/tags/sdk-prepare-01
    ```
 
-   Ordinary branch pushes do not start release builds. The test tag runs
-   the full matrix, uploads artifacts using `software_version`, and never
-   publishes a release. Without an MXE SDK the Windows jobs fail provisioning;
-   the Linux jobs can still be tested if `checks` passes. Configure the
-   SDK and rerun failed jobs or push a new test tag. Once the workflow is
-   on the default branch, use Actions > Release builds > Run workflow
-   for another non-publishing validation run.
-3. Once the workflow is validated, merge the approved contribution. Update
-   `software_version` in `file_actions.h` to the intended new version, review
-   and commit it. Create a new tag exactly equal to that version on the
-   reviewed commit and push it. Do not reuse a published release tag.
-4. A version-tag push builds and validates every required target. Only after
-   all jobs pass, a separate job with contents:write creates a draft GitHub
-   Release in the current repository. Review and publish the draft manually.
-   Existing releases are never overwritten by the workflow.
+   Or after the workflow is on the default branch, run `Release builds`
+   manually there. Preparation builds SDK dependencies only (plus CI test
+   programs); it never compiles FastECU or creates a GitHub Release.
+2. All four Windows jobs must succeed. Their artifacts are named
+   `sdk-qt5-win32`, `sdk-qt5-win64`, `sdk-qt6-win32`, `sdk-qt6-win64`.
+   Each contains a Vcpkg binary package cache and `sdk-manifest.json`, which
+   records Qt version, architecture, toolchain revision, compiler hash,
+   triplet settings, requested ports, recipe patches and package SHA-256.
+3. Set repository Settings > Secrets and variables > Actions > Variables
+   `WINDOWS_SDK_RUN_ID` to that successful `Release builds` run ID. The
+   preparation run must come from this repository and an ancestor of the
+   release commit. A successful explicit preparation tag on a candidate
+   branch is accepted after that candidate becomes part of release history.
+4. Release jobs download the matching artifacts across runs and validate
+   their manifests. Vcpkg uses `--only-binarycaching` with a read-only cache.
+   Missing or incompatible packages fail the release, rather than silently
+   compiling Qt again. Changing application sources or packaging logic does
+   not invalidate the SDK. Changes to toolchain, ports, ABI or recipe patches
+   require fresh preparation. Artifacts expire after 90 days (or earlier
+   if repository policy deletes them); prepare new SDKs when needed.
 
-Both upstream and forks follow the same procedure. The Flatpak release
-manifest references the repository which created the release, rather than a
-hard-coded upstream URL. GitHub-hosted runner, SDK installation, full MXE,
-AppImage and Flatpak execution need a successful first real Actions run;
-local syntax and synthetic checks do not certify those environments.
+The first cold preparation takes substantially longer than compiling the
+application. The compiler and Vcpkg bootstrap tools may still be downloaded
+on each hosted runner. Ordinary GitHub Actions caches scoped to a PR or tag
+are not used as the release SDK source. Failed Windows jobs upload their
+available diagnostics from a single workspace directory.
 
-## Experimental Windows builds with Vcpkg
+The original manual MXE and MSYS2 scripts remain available, but are not
+invoked by these workflows. Vcpkg community MinGW triplets are experimental:
+SDK restoration, all four application builds and Win7 VM acceptance must
+be verified before advertising compatibility.
 
-`Windows Vcpkg validation` is a separate, non-publishing workflow. It does
-not replace the proven Linux jobs or the existing MXE release path yet.
-It runs for PRs that change its configuration/build script/tests, by an
-explicit `vcpkg-test-*` tag, or by manual dispatch after it is on the default
-branch. Ordinary branch pushes do not launch the matrix.
+## Release
 
-| Qt | Target | Compiler | Intended runtime |
-| --- | --- | --- | --- |
-| 5.15.19 | x86 / x64 | GCC 15.2.0 MSVCRT | Windows 7 SP1 candidate |
-| 6.12.0 | x86 / x64 | GCC 15.2.0 MSVCRT | Windows 10/11 candidate |
+After review, update `software_version` in `file_actions.h` and push a new
+version tag pointing to the approved commit. Do not reuse published tags.
+Release builds require successful CI, all seven target packages and exact
+structural verification. A separate job with contents:write generates
+`RELEASE_NOTES.md` from complete Git history and creates a draft release.
+The first release is bounded by the excluded commit
+`c9c07e02e82b20578f3172d13ff75197400eebaf`; subsequent releases start after
+the previous published ancestor, never below that floor. Review and publish
+the draft manually. Existing releases are never overwritten.
 
-Vcpkg is pinned to `a7ec8170916d8c01ce1efc151de2b36aec45702b`.
-The MinGW archives from niXman/mingw-builds-binaries release
-`15.2.0-rt_v13-rev1` are pinned by SHA-256. Dependencies are built in
-release-only static overlay triplets with the same host and target triplet.
-Qt 5 uses `WINVER` and `_WIN32_WINNT` 0x0601; GCC is MSVCRT rather than
-UCRT. These measures do NOT prove Windows 7 compatibility, since the
-prebuilt compiler runtimes and every dependency also matter. The community
-MinGW triplets are not covered by the Vcpkg curated registry's CI.
+| Target | SDK | Asset suffix |
+| --- | --- | --- |
+| Windows x86 | Qt 5.15.19 | win32-qt5.zip |
+| Windows x64 | Qt 5.15.19 | win64-qt5.zip |
+| Windows x86 | Qt 6.12.0 | win32-qt6.zip |
+| Windows x64 | Qt 6.12.0 | win64-qt6.zip |
+| Linux x86_64 | Qt 6.9.3, Ubuntu 22.04 | linux-x86_64.AppImage |
+| Linux aarch64 | Qt 6.9.3, Ubuntu 24.04 | linux-aarch64.AppImage |
+| Flatpak | KDE SDK 6.10 | linux-flatpak.zip |
 
-The job runs the two existing native Qt tests and checks PE architecture,
-DLL imports, `FastECU --help` with a clean PATH, and ZIP contents. Both x64
-packages include the x86 J2534 bridge helper. No private SDK, vendor DLL or
-release-publishing permission is needed. Cold dependency builds may take
-several hours and exhaust the standard runner's disk/time budget; cached
-Vcpkg binary packages reduce subsequent rebuilds. No untested configuration
-is advertised as a supported release.
+The Flatpak ZIP contains the manifest, not the compiled Flatpak bundle.
+The local Flatpak build validates it. The manifest references the current
+repository and version tag. Both x64 ZIPs include an x86 J2534 bridge helper.
+The verifier checks exact names, ZIP CRC, member lists, PE/ELF architecture,
+manifest repository/tag and SHA-256. No hardware acceptance is implied.
 
-To validate the exact candidate before merge:
+## Windows 7 acceptance
 
-```sh
-git tag vcpkg-test-01
-git push origin refs/tags/vcpkg-test-01
-```
-
-Download the `vcpkg-qt5-win32`, `vcpkg-qt5-win64`, `vcpkg-qt6-win32`,
-and `vcpkg-qt6-win64` artifacts from the run. The nested ZIP layout is the
-same as the MXE portable packages. The first real workflow run and all four
-builds must pass before changing `release.yml` to use Vcpkg.
-
-Windows 7 acceptance is separate: on a clean Windows 7 SP1 x86 VM run the
-Qt 5 x86 package, and on a clean Windows 7 SP1 x64 VM run both Qt 5 packages.
-Extract the ZIP, run `FastECU.exe --help` in a command prompt, start the GUI,
-open Settings, HEX Editor and ECU Logger (do not connect or write an ECU),
-close normally and restart. For x64, run the bundled x86 helper without
-arguments (expected usage message and exit code 1). Record Windows build,
-installed updates, package SHA-256 and any loader/runtime error. Test J2534
-with a known read-only bench separately; no hardware claim is made from
-these smoke tests. Windows-hosted GitHub runners are not Windows 7 VMs.
+Qt 5 WinAPI settings, MSVCRT selection, PE import checks and clean-PATH
+startup on modern Windows are necessary checks, not proof of Win7 support.
+On Windows 7 SP1 x86 test the Qt 5 x86 ZIP; on Windows 7 SP1 x64 test both
+Qt 5 packages. Extract, run `FastECU.exe --help`, open the GUI, Settings,
+HEX Editor and ECU Logger without an attached ECU, close and restart.
+Run the x64 package's x86 helper without arguments (usage, exit code 1).
+Record OS updates, archive SHA-256 and errors. Test real J2534 hardware
+separately. Do not publish a Windows 7 compatibility claim without evidence.
