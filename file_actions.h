@@ -71,7 +71,7 @@ public:
     struct ConfigValuesStructure {
         QString software_name = "FastECU";
         QString software_title = "FastECU";
-        QString software_version = "0.1.0-beta.9";
+        QString software_version = "0.1.0-beta.10";
 
         QString serial_port = "ttyUSB0";
         QString baudrate = "4800";
