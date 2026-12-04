@@ -39,40 +39,80 @@ class WorkflowTest(unittest.TestCase):
             self.assertIn(term, text)
         self.assertEqual(CI['permissions'], {'contents': 'read'})
 
-    def test_mxe_single_download_fixed_path_and_four_targets(self):
+    def test_mxe_matrix_fixed_path_and_four_targets(self):
         win = RELEASE['jobs']['windows']
         self.assertEqual(win['container']['image'], 'fedora:44')
         self.assertEqual(win['env']['MXE_DIR'], '/home/miika/.mxe')
         self.assertEqual(set(win['needs']), {'metadata', 'checks'})
-        self.assertNotIn('strategy', win)
+        self.assertEqual(win['strategy'], {'fail-fast': 'false',
+                         'matrix': {'qt': ['5', '6'], 'arch': ['32', '64']}})
+        self.assertEqual(win['env']['QT_MAJOR'], '${{ matrix.qt }}')
+        self.assertEqual(win['env']['ARCH'], '${{ matrix.arch }}')
+        self.assertNotIn('max-parallel', win['strategy'])
         steps = win['steps']
         self.assertEqual(sum('bash deployment/ci/install_mxe.sh' in s.get('run', '') for s in steps), 1)
         script = next(s['run'] for s in steps if 'deployment/build_windows.sh' in s.get('run', ''))
-        self.assertIn('for qt in 5 6', script)
-        self.assertIn('for arch in 32 64', script)
-        self.assertIn('--j2534-bridge', script)
+        self.assertNotIn('for qt in', script)
+        self.assertNotIn('for arch in', script)
+        self.assertIn('export JOBS=$(nproc)', script)
+        self.assertIn('qt="$QT_MAJOR"', script)
+        self.assertIn('arch="$ARCH"', script)
+        self.assertIn('if [[ "$arch" == 64 ]]; then args+=(--j2534-bridge); fi', script)
         self.assertIn('windows "$arch" --qt "$qt"', script)
         upload = steps[-1]['with']
-        self.assertEqual(upload['name'], 'release-windows')
-        self.assertEqual(len(upload['path'].splitlines()), 4)
+        self.assertEqual(upload['name'], 'release-windows-qt${{ matrix.qt }}-x${{ matrix.arch }}')
+        self.assertEqual(upload['path'], 'deployment/dist/FastECU-${{ needs.metadata.outputs.version }}-win${{ matrix.arch }}-qt${{ matrix.qt }}.zip')
+        self.assertEqual(upload['if-no-files-found'], 'error')
+        dependencies = next(s['run'] for s in steps if s.get('name') == 'Install Fedora host dependencies')
+        self.assertIn('pcre2-utf16', dependencies)
         self.assertIn('https://github.com/miikasyvanen/FastECU-SDK/releases/download/1.0.0', INSTALL.read_text())
         self.assertNotIn('vcpkg', str(RELEASE))
 
     def test_publish_requires_smoke_and_all_linux_jobs(self):
         jobs = RELEASE['jobs']
-        for name in ('appimage', 'flatpak', 'verify'):
-            self.assertEqual(jobs[name]['if'], "needs.metadata.outputs.mode == 'release'")
+        for name in ('windows', 'appimage', 'flatpak', 'verify'):
+            self.assertNotIn('if', jobs[name])
+        for name in ('windows', 'appimage', 'flatpak'):
+            self.assertEqual(set(jobs[name]['needs']), {'metadata', 'checks'})
+        self.assertEqual(RELEASE['permissions'], {'contents': 'read'})
+        self.assertEqual(jobs['appimage']['strategy']['matrix']['include'], [
+            {'arch': 'x86_64', 'runner': 'ubuntu-24.04'},
+            {'arch': 'aarch64', 'runner': 'ubuntu-24.04-arm'}])
+        self.assertEqual(jobs['appimage']['env']['QT_VERSION'], '6.9.3')
         self.assertEqual(jobs['windows_smoke']['needs'], 'windows')
         self.assertEqual(jobs['windows_smoke']['runs-on'], 'windows-2025')
+        download = next(s['with'] for s in jobs['windows_smoke']['steps']
+                        if 'actions/download-artifact@' in s.get('uses', ''))
+        self.assertEqual(download, {'pattern': 'release-windows-*',
+                         'path': 'windows-packages', 'merge-multiple': 'true'})
         self.assertEqual(set(jobs['verify']['needs']), {'metadata', 'windows', 'windows_smoke', 'appimage', 'flatpak'})
         self.assertEqual(set(jobs['publish']['needs']), {'metadata', 'verify'})
         self.assertEqual(jobs['publish']['if'], "needs.metadata.outputs.mode == 'release' && github.event_name == 'push' && github.ref_type == 'tag'")
         self.assertEqual(jobs['publish']['permissions'], {'contents': 'write'})
-        self.assertEqual(jobs['publish']['steps'][0]['with']['fetch-depth'], '0')
         script = jobs['publish']['steps'][-1]['run']
         self.assertIn('--notes-file RELEASE_NOTES.md', script)
-        self.assertIn('--auto-previous-release', script)
         self.assertIn('--verify-tag --draft', script)
+        self.assertIn('Remote tag moved during build', script)
+        self.assertIn('refusing to overwrite', script)
+        self.assertNotIn('generate_release_notes.py', script)
+
+    def test_notes_generated_and_retained_in_both_modes(self):
+        jobs = RELEASE['jobs']
+        verify = jobs['verify']
+        self.assertEqual(verify['steps'][0]['with']['fetch-depth'], '0')
+        self.assertNotIn('permissions', verify)  # Inherits read-only token.
+        steps = verify['steps']
+        self.assertEqual(steps[1]['with'], {'pattern': 'release-*',
+                         'path': 'release-assets', 'merge-multiple': 'true'})
+        self.assertIn('release_assets.py verify', steps[2]['run'])
+        self.assertIn('--auto-previous-release --output RELEASE_NOTES.md', steps[3]['run'])
+        self.assertIn('${{ github.token }}', steps[3]['env']['GH_TOKEN'])
+        self.assertEqual(steps[4]['with'], {'name': 'release_notes',
+                         'path': 'RELEASE_NOTES.md', 'if-no-files-found': 'error'})
+        self.assertEqual(jobs['publish']['steps'][-2]['with'],
+                         {'name': 'release_notes', 'path': '.'})
+        self.assertEqual([name for name, job in jobs.items()
+                          if job.get('permissions', {}).get('contents') == 'write'], ['publish'])
 
     def gate(self, event, ref):
         with tempfile.TemporaryDirectory() as tmp:
@@ -91,7 +131,7 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertIn('mode=release\n', out)
 
-    def test_explicit_mxe_validation_never_publishes(self):
+    def test_explicit_full_validation_never_publishes(self):
         for event, ref in [('push', 'refs/tags/mxe-test-01'), ('workflow_dispatch', 'refs/heads/develop')]:
             p, out = self.gate(event, ref)
             self.assertEqual(p.returncode, 0, p.stderr)

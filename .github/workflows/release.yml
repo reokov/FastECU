@@ -3,7 +3,7 @@ name: Release builds
 on:
   push:
     tags: ['[0-9]*', 'mxe-test-*']
-  workflow_dispatch: # Explicit Windows validation; never publishes.
+  workflow_dispatch: # Explicit full release validation; never publishes.
 
 permissions:
   contents: read
@@ -43,8 +43,13 @@ jobs:
     uses: ./.github/workflows/ci.yml
 
   windows:
-    name: Windows MXE (Qt 5 and Qt 6, x86 and x64)
+    name: Windows MXE (Qt ${{ matrix.qt }}, x${{ matrix.arch }})
     needs: [metadata, checks]
+    strategy:
+      fail-fast: false
+      matrix:
+        qt: ['5', '6']
+        arch: ['32', '64']
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     container:
@@ -54,6 +59,8 @@ jobs:
         shell: bash
     env:
       MXE_DIR: /home/miika/.mxe
+      QT_MAJOR: ${{ matrix.qt }}
+      ARCH: ${{ matrix.arch }}
     steps:
       - name: Install Fedora host dependencies
         run: |
@@ -67,26 +74,20 @@ jobs:
           persist-credentials: false
       - name: Download, verify and install published MXE SDK
         run: time bash deployment/ci/install_mxe.sh
-      - name: Build and package four Windows targets (no SDK compilation)
+      - name: Build and package Windows target (no SDK compilation)
         run: |
           export JOBS=$(nproc)
-          for qt in 5 6; do
-            for arch in 32 64; do
-              args=("qt$qt" "$arch" "$MXE_DIR")
-              if [[ "$arch" == 64 ]]; then args+=(--j2534-bridge); fi
-              echo "Building Qt $qt Windows x$arch"
-              time bash deployment/build_windows.sh "${args[@]}"
-              python3 deployment/release_assets.py windows "$arch" --qt "$qt"
-            done
-          done
+          qt="$QT_MAJOR"
+          arch="$ARCH"
+          args=("qt$qt" "$arch" "$MXE_DIR")
+          if [[ "$arch" == 64 ]]; then args+=(--j2534-bridge); fi
+          echo "Building Qt $qt Windows x$arch with $JOBS jobs"
+          time bash deployment/build_windows.sh "${args[@]}"
+          python3 deployment/release_assets.py windows "$arch" --qt "$qt"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: release-windows
-          path: |
-            deployment/dist/FastECU-${{ needs.metadata.outputs.version }}-win32-qt5.zip
-            deployment/dist/FastECU-${{ needs.metadata.outputs.version }}-win64-qt5.zip
-            deployment/dist/FastECU-${{ needs.metadata.outputs.version }}-win32-qt6.zip
-            deployment/dist/FastECU-${{ needs.metadata.outputs.version }}-win64-qt6.zip
+          name: release-windows-qt${{ matrix.qt }}-x${{ matrix.arch }}
+          path: deployment/dist/FastECU-${{ needs.metadata.outputs.version }}-win${{ matrix.arch }}-qt${{ matrix.qt }}.zip
           if-no-files-found: error
 
   windows_smoke:
@@ -103,13 +104,13 @@ jobs:
           python-version: '3.12'
       - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
         with:
-          name: release-windows
+          pattern: release-windows-*
           path: windows-packages
+          merge-multiple: true
       - name: Test portable packages on Windows
         run: python deployment/ci/smoke_windows.py windows-packages
 
   appimage:
-    if: needs.metadata.outputs.mode == 'release'
     needs: [metadata, checks]
     strategy:
       fail-fast: false
@@ -141,7 +142,6 @@ jobs:
           if-no-files-found: error
 
   flatpak:
-    if: needs.metadata.outputs.mode == 'release'
     needs: [metadata, checks]
     runs-on: ubuntu-24.04
     timeout-minutes: 120
@@ -164,13 +164,13 @@ jobs:
           if-no-files-found: error
 
   verify:
-    if: needs.metadata.outputs.mode == 'release'
     needs: [metadata, windows, windows_smoke, appimage, flatpak]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
         with:
           pattern: release-*
@@ -178,6 +178,29 @@ jobs:
           merge-multiple: true
       - name: Validate exact release set and checksums
         run: python3 deployment/release_assets.py verify release-assets "$GITHUB_REPOSITORY"
+      - name: Generate release notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 deployment/ci/generate_release_notes.py \
+            --head HEAD --github-repo "$GITHUB_REPOSITORY" \
+            --auto-previous-release --output RELEASE_NOTES.md
+          cat >> RELEASE_NOTES.md <<'NOTES'
+
+          ## Build validation
+
+          - Offline regressions and native Linux Qt tests: passed.
+          - Windows Qt 5.15.19 and Qt 6.12.0, x86 and x64: cross-compiled with the maintainer's pinned MXE SDK 1.0.0 in Fedora 44.
+          - All four Windows packages passed portable startup checks on a modern Windows runner.
+          - Linux x86_64 and aarch64 AppImages and local Flatpak build: completed.
+          - All seven release packages passed structural validation.
+          - Windows 7 compatibility, ECU hardware and full GUI acceptance require separate tests.
+          NOTES
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: release_notes
+          path: RELEASE_NOTES.md
+          if-no-files-found: error
 
   publish:
     if: needs.metadata.outputs.mode == 'release' && github.event_name == 'push' && github.ref_type == 'tag'
@@ -198,6 +221,10 @@ jobs:
           pattern: release-*
           path: release-assets
           merge-multiple: true
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          name: release_notes
+          path: .
       - name: Create a new draft release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -210,20 +237,6 @@ jobs:
             echo "Release $VERSION already exists; refusing to overwrite" >&2
             exit 1
           fi
-          python3 deployment/ci/generate_release_notes.py \
-            --head HEAD --github-repo "$GITHUB_REPOSITORY" \
-            --auto-previous-release --output RELEASE_NOTES.md
-          cat >> RELEASE_NOTES.md <<'NOTES'
-
-          ## Build validation
-
-          - Offline regressions and native Linux Qt tests: passed.
-          - Windows Qt 5.15.19 and Qt 6.12.0, x86 and x64: cross-compiled with the maintainer's pinned MXE SDK 1.0.0 in Fedora 44.
-          - All four Windows packages passed portable startup checks on a modern Windows runner.
-          - Linux x86_64 and aarch64 AppImages and local Flatpak build: completed.
-          - All seven release packages passed structural validation.
-          - Windows 7 compatibility, ECU hardware and full GUI acceptance require separate tests.
-          NOTES
           flags=()
           if [[ "$VERSION" == *-* ]]; then flags+=(--prerelease); fi
           gh release create "$VERSION" release-assets/* --verify-tag --draft \

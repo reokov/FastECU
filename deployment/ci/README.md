@@ -9,12 +9,12 @@ regression remains independent of the application standard.
 | --- | --- | --- | --- | --- |
 | Ordinary branch push or merge | No | No | No | No |
 | PR opened, updated or reopened | Yes | No | No | No |
-| Explicit `mxe-test-*` tag or manual Release builds dispatch | Yes | Yes | No | No |
+| Explicit `mxe-test-*` tag or manual Release builds dispatch | Yes | Yes | Yes | No |
 | Version tag matching `software_version` | Yes | Yes | Yes | Yes |
 
 `CI` builds only the standalone regression and native Qt test programs,
 not FastECU. It has a read-only token and cancels superseded PR checks.
-`Release builds` reuses CI. Explicit Windows validation never publishes a
+`Release builds` reuses CI. Explicit full validation never publishes a
 release; a version-tag release creates a draft only after all checks pass.
 Full application compilation errors can therefore be detected later than
 PR checks. CI is not a full GUI or ECU hardware acceptance test.
@@ -32,24 +32,25 @@ a5a1e13df939b6e645a2bcf7b7abb9415d2cec6d64595a4f3e6dde41711de7a9
 
 The maintainer reports Fedora 44 and MXE revision
 `0c61d76430733c65f7ecc514a0c5aeb814c4b00a`. The installation prefix is
-**`/home/miika/.mxe`**, not relocatable. A single Fedora 44 x86_64 container
-job downloads the archive once, verifies both the pinned checksum and the
-published checksum record, extracts it at this prefix, and checks compiler
-architecture and all four QMake versions. It then invokes the existing
-`deployment/build_windows.sh` for each target with the available runner
-cores. Qt 5/6 and their dependencies are not compiled in CI. Separate build
-steps print elapsed time; a new release reuses the same pinned SDK asset.
-No Actions SDK cache, private credentials, or SDK preparation run is needed.
+**`/home/miika/.mxe`**, not relocatable. Four independent Fedora 44 x86_64
+container jobs (Qt 5/6 x86/x64) each download the archive directly from the
+SDK release, verify both checksums, extract it at this prefix, and check
+compiler architecture and all four QMake versions. Each invokes
+`deployment/build_windows.sh` once with all available runner cores.
+Both x64 builds include the x86 bridge helper. Qt and MXE are not compiled.
+The SDK and build steps report elapsed time. Direct downloads avoid a
+serial preparation job and an additional Actions artifact transfer; they
+consume about 7.19 GB of SDK download traffic per full run, instead of
+1.80 GB for the former sequential job. No SDK cache is needed.
 
-The SDK and Fedora host dependencies still need a successful hosted run.
-In particular, Qt 5 x64 must actually be present, not inferred from Qt 6
-x64 support. If an SDK component or shared host library is missing, the
+The previous sequential hosted build confirmed all four SDK targets.
+If an SDK component or shared host library is missing, the
 job fails; it does not silently omit a package or rebuild Qt. Verify SDK
 updates and replace the pinned digest deliberately. Fedora's versioned
 container tag is not a pinned image digest. The Vcpkg experiment remains
 in Git history; it is no longer an active release dependency.
 
-## Validate Windows before merge
+## Validate the full release before merge
 
 From the reviewed candidate commit, create and push a unique test tag:
 
@@ -58,22 +59,27 @@ git tag mxe-test-01
 git push origin refs/tags/mxe-test-01
 ```
 
-The workflow produces four portable ZIPs (artifact `release-windows`), then
-runs `FastECU.exe --help` from each extracted ZIP on a modern Windows runner
-with a system-only PATH. Both x64 packages also exercise the x86 bridge's
-usage/exit-code path. Failure blocks release acceptance. This explicit
-validation does not run Linux packaging or publish a GitHub Release.
-After the workflow is on the default branch, manual dispatch has the same
-non-publishing behavior. Ordinary PRs do not download or use the SDK.
+The workflow produces four portable ZIPs (one artifact per matrix target,
+`release-windows-qt<major>-x<bits>`). The Windows smoke job downloads and
+merges these artifacts and runs `FastECU.exe --help` from each extracted ZIP
+with a system-only PATH. Both x64 packages exercise the x86 bridge's
+usage/exit-code path. The AppImage and Flatpak builds run in parallel with
+the Windows matrix. The exact seven-package verification and release notes
+generation run after all builds and smoke checks succeed. The notes are
+retained separately as the `release_notes` artifact. This explicit validation
+never creates a GitHub Release. After the workflow is on the default branch,
+manual dispatch has the same behavior. Ordinary PRs do not use the SDK.
 
 ## Release
 
 After review, update `software_version` in `file_actions.h` and push a new
 version tag pointing to the approved commit. Do not reuse published tags.
 Release builds require successful CI, all seven target packages, Windows
-portable startup checks and exact structural verification. A separate job
-with contents:write generates `RELEASE_NOTES.md` from complete Git history
-and creates a draft release. The first release is bounded by the excluded
+portable startup checks and exact structural verification. The read-only
+verification job generates `RELEASE_NOTES.md` from complete Git history.
+Only a version-tag run can reach the separate contents:write job, which
+rechecks the package set and tag and creates a draft release using those
+notes. The first release is bounded by the excluded
 commit `c9c07e02e82b20578f3172d13ff75197400eebaf`; subsequent releases start
 after the previous published ancestor, never below that floor. Review and
 publish the draft manually. Existing releases are never overwritten.
