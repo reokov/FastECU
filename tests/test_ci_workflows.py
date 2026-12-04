@@ -70,8 +70,15 @@ class WorkflowTest(unittest.TestCase):
 
     def test_publish_requires_smoke_and_all_linux_jobs(self):
         jobs = RELEASE['jobs']
-        for name in ('windows', 'appimage', 'flatpak', 'verify'):
-            self.assertNotIn('if', jobs[name])
+        # A skipped optional preparation job must not skip the full build.
+        # Every downstream job explicitly requires all its direct dependencies.
+        for name in ('checks', 'windows', 'windows_smoke', 'appimage', 'flatpak', 'verify'):
+            deps = jobs[name]['needs']
+            if isinstance(deps, str):
+                deps = [deps]
+            expected = "${{ !cancelled() && " + " && ".join(
+                f"needs.{dep}.result == 'success'" for dep in deps) + " }}"
+            self.assertEqual(jobs[name]['if'], expected, name)
         for name in ('windows', 'appimage', 'flatpak'):
             self.assertEqual(set(jobs[name]['needs']), {'metadata', 'checks'})
         self.assertEqual(RELEASE['permissions'], {'contents': 'read'})
@@ -87,7 +94,7 @@ class WorkflowTest(unittest.TestCase):
                          'path': 'windows-packages', 'merge-multiple': 'true'})
         self.assertEqual(set(jobs['verify']['needs']), {'metadata', 'windows', 'windows_smoke', 'appimage', 'flatpak'})
         self.assertEqual(set(jobs['publish']['needs']), {'metadata', 'verify'})
-        self.assertEqual(jobs['publish']['if'], "needs.metadata.outputs.mode == 'release' && ((github.event_name == 'push' && github.ref_type == 'tag') || (github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && inputs.mode == 'Build and create Draft release'))")
+        self.assertEqual(jobs['publish']['if'], "${{ !cancelled() && needs.metadata.result == 'success' && needs.verify.result == 'success' && needs.metadata.outputs.mode == 'release' && ((github.event_name == 'push' && github.ref_type == 'tag') || (github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && inputs.mode == 'Build and create Draft release')) }}")
         self.assertEqual(jobs['publish']['permissions'], {'contents': 'write'})
         script = jobs['publish']['steps'][-1]['run']
         self.assertIn('--notes-file RELEASE_NOTES.md', script)
