@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'deployment/ci'))
 import prepare_release
+import generate_release_notes
 
 BRANCH = 'refs/heads/candidate'
 VERSION = '1.2.3-beta.1'
@@ -99,23 +100,52 @@ class PrepareTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'clean tracked checkout'):
             self.prepare(NEXT)
 
-    def test_manual_publication_creates_only_exact_tag_and_allows_retry(self):
+    def test_manual_publication_updates_branch_and_tag_atomically_and_allows_retry(self):
         _, sha = self.prepare(NEXT)
-        prepare_release.check_new_release(self.root, 'fixture/repo', NEXT)
+        prepare_release.check_new_release(self.root, 'fixture/repo', NEXT, BRANCH, self.base)
         self.assertIsNone(self.remote_ref('refs/tags/' + NEXT))
+        self.assertEqual(self.remote_ref(BRANCH), self.base)
         for _ in range(2):
-            prepare_release.prepare_publication(self.root, 'fixture/repo', sha, True)
+            prepare_release.prepare_publication(self.root, 'fixture/repo', sha, BRANCH, self.base)
             self.assertEqual(self.remote_ref('refs/tags/' + NEXT), sha)
-            self.assertEqual(self.remote_ref(BRANCH), self.base)
+            self.assertEqual(self.remote_ref(BRANCH), sha)
         with self.assertRaisesRegex(ValueError, 'already exists'):
-            prepare_release.check_new_release(self.root, 'fixture/repo', NEXT)
+            prepare_release.check_new_release(self.root, 'fixture/repo', NEXT, BRANCH, sha)
+
+    def test_next_release_recognizes_previous_published_version_commit(self):
+        _, released = self.prepare(NEXT)
+        prepare_release.prepare_publication(self.root, 'fixture/repo', released, BRANCH, self.base)
+        self.git('fetch', '--tags', 'origin', BRANCH)
+        self.git('checkout', '--detach', 'FETCH_HEAD')
+        self.git('commit', '--allow-empty', '-m', 'next development commit')
+        _, target = self.prepare('1.2.3-beta.3')
+        git = generate_release_notes.Git(self.root)
+        response = subprocess.CompletedProcess([], 0, json.dumps([[
+            {'tag_name': NEXT, 'draft': False, 'published_at': '2026-01-01T00:00:00Z'}]]))
+        real_run = subprocess.run
+        def run(args, *pos, **kwargs):
+            if args[0] == 'gh':
+                return response
+            return real_run(args, *pos, **kwargs)
+        with patch.object(generate_release_notes.subprocess, 'run', side_effect=run):
+            previous = generate_release_notes.previous_published_release(git, 'fixture/repo', target)
+        self.assertEqual(previous, 'refs/tags/' + NEXT)
+        with patch.object(generate_release_notes, 'HISTORY_FLOOR', self.base):
+            self.assertEqual(generate_release_notes.history_bounds(git, target, previous),
+                             (self.base, released, target))
+
+    def test_same_version_draft_tags_existing_branch_without_new_commit(self):
+        prepare_release.prepare_publication(self.root, 'fixture/repo', self.base, BRANCH, self.base)
+        self.assertEqual(self.remote_ref(BRANCH), self.base)
+        self.assertEqual(self.remote_ref('refs/tags/' + VERSION), self.base)
 
     def test_other_tag_never_rewritten(self):
         self.git('push', 'origin', f'HEAD:refs/tags/{NEXT}')
         _, sha = self.prepare(NEXT)
         with self.assertRaisesRegex(ValueError, 'Remote tag moved'):
-            prepare_release.prepare_publication(self.root, 'fixture/repo', sha, True)
+            prepare_release.prepare_publication(self.root, 'fixture/repo', sha, BRANCH, self.base)
         self.assertEqual(self.remote_ref('refs/tags/' + NEXT), self.base)
+        self.assertEqual(self.remote_ref(BRANCH), self.base)
 
     def test_existing_release_or_api_error_blocks_tag_creation(self):
         _, sha = self.prepare(NEXT)
@@ -123,9 +153,52 @@ class PrepareTest(unittest.TestCase):
                       subprocess.CalledProcessError(1, ['gh'])):
             self.absent.side_effect = error
             with self.assertRaises(type(error)):
-                prepare_release.prepare_publication(self.root, 'fixture/repo', sha, True)
+                prepare_release.prepare_publication(self.root, 'fixture/repo', sha, BRANCH, self.base)
             self.assertIsNone(self.remote_ref('refs/tags/' + NEXT))
             self.assertEqual(self.remote_ref(BRANCH), self.base)
+
+    def test_moved_branch_rejected_before_and_after_build(self):
+        self.git('commit', '--allow-empty', '-m', 'advance branch')
+        newer = self.git('rev-parse', 'HEAD')
+        self.git('push', 'origin', f'HEAD:{BRANCH}')
+        self.git('checkout', '--detach', self.base)
+        _, sha = self.prepare(NEXT)
+        with self.assertRaisesRegex(ValueError, 'branch moved'):
+            prepare_release.check_new_release(self.root, 'fixture/repo', NEXT, BRANCH, self.base)
+        with self.assertRaisesRegex(ValueError, 'branch moved'):
+            prepare_release.prepare_publication(self.root, 'fixture/repo', sha, BRANCH, self.base)
+        self.assertEqual(self.remote_ref(BRANCH), newer)
+        self.assertIsNone(self.remote_ref('refs/tags/' + NEXT))
+
+    def test_rejected_branch_update_does_not_create_tag(self):
+        hook = self.remote / 'hooks' / 'update'
+        hook.write_text('#!/bin/sh\ncase "$1" in refs/heads/*) exit 1;; esac\nexit 0\n')
+        hook.chmod(0o755)
+        _, sha = self.prepare(NEXT)
+        with self.assertRaises(subprocess.CalledProcessError):
+            prepare_release.prepare_publication(self.root, 'fixture/repo', sha, BRANCH, self.base)
+        self.assertEqual(self.remote_ref(BRANCH), self.base)
+        self.assertIsNone(self.remote_ref('refs/tags/' + NEXT))
+
+    def test_retry_after_branch_advance_preserves_newer_commit(self):
+        _, sha = self.prepare(NEXT)
+        prepare_release.prepare_publication(self.root, 'fixture/repo', sha, BRANCH, self.base)
+        self.git('commit', '--allow-empty', '-m', 'next change')
+        newer = self.git('rev-parse', 'HEAD')
+        self.git('push', 'origin', f'HEAD:{BRANCH}')
+        self.git('checkout', '--detach', sha)
+        prepare_release.prepare_publication(self.root, 'fixture/repo', sha, BRANCH, self.base)
+        self.assertEqual(self.remote_ref(BRANCH), newer)
+        self.assertEqual(self.remote_ref('refs/tags/' + NEXT), sha)
+
+    def test_unrelated_or_detached_release_is_rejected(self):
+        _, sha = self.prepare(NEXT)
+        with self.assertRaisesRegex(ValueError, 'direct child'):
+            prepare_release.prepare_publication(self.root, 'fixture/repo', sha, BRANCH, '0' * 40)
+        self.git('push', 'origin', f'HEAD:refs/tags/{NEXT}')
+        with self.assertRaisesRegex(ValueError, 'not in the selected branch history'):
+            prepare_release.prepare_publication(self.root, 'fixture/repo', sha, BRANCH, self.base)
+        self.assertEqual(self.remote_ref(BRANCH), self.base)
 
     def test_tag_trigger_needs_matching_existing_tag(self):
         with self.assertRaisesRegex(ValueError, 'Remote tag moved'):

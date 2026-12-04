@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prepare immutable release sources; only the final publish job may create a tag."""
+"""Prepare immutable release sources; only the final publish job updates remote refs."""
 import argparse
 import json
 import os
@@ -89,23 +89,60 @@ def tag_sha(root, version):
     return refs.get(tag + '^{}', refs.get(tag))
 
 
-def check_new_release(root, repository, version):
+def branch_sha(root, branch):
+    lines = git(root, 'ls-remote', '--refs', 'origin', branch).splitlines()
+    refs = dict(line.split('\t', 1)[::-1] for line in lines)
+    return refs.get(branch)
+
+
+def validate_manual_target(root, branch, base, expected):
+    if not branch or not branch.startswith('refs/heads/') or not base:
+        raise ValueError('Manual draft requires a selected branch and dispatched commit')
+    git(root, 'check-ref-format', branch)
+    # Only the dispatched commit or its exact one-parent version commit is allowed.
+    if expected != base and git(root, 'show', '-s', '--format=%P', expected) != base:
+        raise ValueError('Prepared release must be the dispatched commit or its direct child')
+
+
+def check_new_release(root, repository, version, branch, base):
+    validate_manual_target(root, branch, base, git(root, 'rev-parse', 'HEAD'))
+    if branch_sha(root, branch) != base:
+        raise ValueError('Selected branch moved or disappeared; dispatch again')
     if tag_sha(root, version):
         raise ValueError(f'Tag {version} already exists; refusing to overwrite')
     ensure_release_absent(repository, version)
 
 
-def prepare_publication(root, repository, expected, new_tag=False):
+def prepare_publication(root, repository, expected, branch=None, base=None):
     version = release_assets.version(root)
     if git(root, 'rev-parse', 'HEAD') != expected:
         raise ValueError('Publication checkout differs from the verified source')
     ensure_release_absent(repository, version)
     existing = tag_sha(root, version)
-    if new_tag and existing is None:
-        # Never push a branch or force a tag. All builds have already passed.
-        git(root, 'push', 'origin', f'HEAD:refs/tags/{version}')
-    # A failed publish job can be retried if the exact tag was already created.
-    # A fresh dispatch rejects any existing tag during preflight.
+
+    if branch is not None or base is not None:
+        validate_manual_target(root, branch, base, expected)
+        if existing is None:
+            if branch_sha(root, branch) != base:
+                raise ValueError('Selected branch moved or disappeared; dispatch again')
+            tag = f'refs/tags/{version}'
+            # The exact parent check above ensures a fast-forward or no-op.
+            # Explicit leases also reject concurrent deletion/reset and tag creation.
+            # Atomic push prevents a tag without its version commit on the branch.
+            git(root, 'push', '--atomic', f'--force-with-lease={branch}:{base}',
+                f'--force-with-lease={tag}:', 'origin',
+                f'HEAD:{branch}', f'HEAD:{tag}')
+        elif existing != expected:
+            raise ValueError('Remote tag moved during build or does not match verified source')
+
+        # On retry the matching tag may already exist. Never move the branch back.
+        # Fetch the current tip and require the release to remain in its history.
+        git(root, 'fetch', '--no-tags', 'origin', branch)
+        try:
+            git(root, 'merge-base', '--is-ancestor', expected, 'FETCH_HEAD')
+        except subprocess.CalledProcessError as exc:
+            raise ValueError('Verified release commit is not in the selected branch history') from exc
+
     if tag_sha(root, version) != expected:
         raise ValueError('Remote tag moved during build or does not match verified source')
 
@@ -119,10 +156,13 @@ def main():
     source.add_argument('--github-output', type=Path)
     preflight = commands.add_parser('preflight')
     preflight.add_argument('--repository', required=True)
+    preflight.add_argument('--branch', required=True)
+    preflight.add_argument('--base', required=True)
     publish = commands.add_parser('publish-ready')
     publish.add_argument('--repository', required=True)
     publish.add_argument('--expected', required=True)
-    publish.add_argument('--new-tag', action='store_true')
+    publish.add_argument('--branch')
+    publish.add_argument('--base')
     args = parser.parse_args()
     root = release_assets.ROOT
     try:
@@ -133,9 +173,10 @@ def main():
                 with args.github_output.open('a', encoding='utf-8') as out:
                     out.write(f'value={version}\nsha={commit}\n')
         elif args.command == 'preflight':
-            check_new_release(root, args.repository, release_assets.version(root))
+            check_new_release(root, args.repository, release_assets.version(root),
+                              args.branch, args.base)
         else:
-            prepare_publication(root, args.repository, args.expected, args.new_tag)
+            prepare_publication(root, args.repository, args.expected, args.branch, args.base)
     except (ValueError, KeyError, OSError, subprocess.CalledProcessError) as exc:
         print(f'Release preparation: {exc}', file=sys.stderr)
         return 1

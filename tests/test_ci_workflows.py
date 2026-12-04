@@ -110,7 +110,9 @@ class WorkflowTest(unittest.TestCase):
         self.assertIn('--notes-file RELEASE_NOTES.md', script)
         self.assertIn('--verify-tag --draft', script)
         self.assertIn('publish-ready', script)
-        self.assertIn('--new-tag', script)
+        self.assertIn('args+=(--branch "$GITHUB_REF" --base "$GITHUB_SHA")', script)
+        self.assertLess(script.index('release_assets.py verify'), script.index('publish-ready'))
+        self.assertLess(script.index('publish-ready'), script.index('gh release create'))
         self.assertIn('release_assets.py verify', script)
         self.assertEqual(jobs['publish']['concurrency']['group'], 'publish-${{ needs.metadata.outputs.version }}')
         self.assertNotIn('generate_release_notes.py', script)
@@ -185,13 +187,15 @@ class WorkflowTest(unittest.TestCase):
             subprocess.run(['git', 'init', '--bare', str(remote)], check=True,
                            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
             git('remote', 'add', 'origin', str(remote))
+            git('push', 'origin', 'HEAD:refs/heads/candidate')
+            sha = subprocess.check_output(['git', '-C', str(root), 'rev-parse', 'HEAD'], text=True).strip()
             gh = tmp / 'gh'
             gh.write_text('#!/bin/sh\nprintf "[[]]\\n"\n')
             gh.chmod(0o755)
             out = tmp / 'output'
             env = dict(os.environ, GITHUB_EVENT_NAME=event, GITHUB_REF=ref,
                        GITHUB_REF_TYPE={'heads': 'branch', 'tags': 'tag'}[ref.split('/')[1]],
-                       GITHUB_REF_NAME=ref.split('/', 2)[2], GITHUB_OUTPUT=str(out),
+                       GITHUB_REF_NAME=ref.split('/', 2)[2], GITHUB_OUTPUT=str(out), GITHUB_SHA=sha,
                        MANUAL_MODE=mode, REQUESTED_VERSION=requested,
                        GITHUB_REPOSITORY='fixture/repo', PATH=str(tmp) + os.pathsep + os.environ['PATH'])
             script = RELEASE['jobs']['metadata']['steps'][-1]['run']
@@ -234,6 +238,7 @@ class WorkflowTest(unittest.TestCase):
                 self.assertNotEqual(self.gate('workflow_dispatch', 'refs/heads/candidate', mode, value)[0].returncode, 0)
             self.assertNotEqual(self.gate('workflow_dispatch', 'refs/tags/1.2.3', mode)[0].returncode, 0)
         self.assertNotEqual(self.gate('workflow_dispatch', 'refs/heads/candidate', mode='unexpected')[0].returncode, 0)
+        self.assertNotEqual(self.gate('workflow_dispatch', 'refs/heads/missing', 'Build and create Draft release')[0].returncode, 0)
 
     def test_reject_other_refs(self):
         for event, ref in [('push', 'refs/tags/0.0.0'), ('push', 'refs/heads/develop'),

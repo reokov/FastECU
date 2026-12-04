@@ -66,7 +66,8 @@ jobs:
           fi
           python3 -B deployment/ci/prepare_release.py source --version="$requested" --github-output "$GITHUB_OUTPUT"
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$mode" == release ]]; then
-            python3 -B deployment/ci/prepare_release.py preflight --repository "$GITHUB_REPOSITORY"
+            python3 -B deployment/ci/prepare_release.py preflight --repository "$GITHUB_REPOSITORY" \
+              --branch "$GITHUB_REF" --base "$GITHUB_SHA"
           fi
           echo "mode=$mode" >> "$GITHUB_OUTPUT"
 
@@ -314,7 +315,9 @@ jobs:
         run: |
           python3 deployment/release_assets.py verify release-assets "$GITHUB_REPOSITORY"
           args=(--repository "$GITHUB_REPOSITORY" --expected "$SOURCE_SHA")
-          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then args+=(--new-tag); fi
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            args+=(--branch "$GITHUB_REF" --base "$GITHUB_SHA")
+          fi
           python3 -B deployment/ci/prepare_release.py publish-ready "${args[@]}"
           flags=()
           if [[ "$VERSION" == *-* ]]; then flags+=(--prerelease); fi
