@@ -110,6 +110,8 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ github.sha }}
+      - name: Trust checked-out workspace inside Fedora container
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
       - name: Prepare exact versioned source
         env:
           BUILD_VERSION: ${{ needs.metadata.outputs.version }}

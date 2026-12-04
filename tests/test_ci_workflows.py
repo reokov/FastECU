@@ -51,6 +51,16 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(win['env']['ARCH'], '${{ matrix.arch }}')
         self.assertNotIn('max-parallel', win['strategy'])
         steps = win['steps']
+        checkout = next(i for i, step in enumerate(steps)
+                        if 'actions/checkout@' in step.get('uses', ''))
+        trust = next(i for i, step in enumerate(steps)
+                     if step.get('name') == 'Trust checked-out workspace inside Fedora container')
+        prepare = next(i for i, step in enumerate(steps)
+                       if step.get('name') == 'Prepare exact versioned source')
+        self.assertLess(checkout, trust)
+        self.assertLess(trust, prepare)
+        self.assertEqual(steps[trust]['run'],
+                         'git config --global --add safe.directory "$GITHUB_WORKSPACE"')
         self.assertEqual(sum('bash deployment/ci/install_mxe.sh' in s.get('run', '') for s in steps), 1)
         script = next(s['run'] for s in steps if 'deployment/build_windows.sh' in s.get('run', ''))
         self.assertNotIn('for qt in', script)
