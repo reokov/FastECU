@@ -60,7 +60,7 @@ jobs:
           dnf -y --setopt=install_weak_deps=False install git gcc-c++ make perl python3 \
             tar gzip bzip2 xz unzip zip findutils diffutils patch file which \
             grep sed gawk /usr/bin/curl glibc-langpack-en libxcrypt-compat \
-            ncurses-libs openssl-libs libgomp
+            ncurses-libs openssl-libs libgomp pcre2-utf16
           dnf clean all
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
