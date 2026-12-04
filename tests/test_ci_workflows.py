@@ -182,10 +182,28 @@ class WindowsSmokeTest(unittest.TestCase):
             self.assertNotIn('QT_PLUGIN_PATH', env)
             self.assertNotIn('untrusted', env['PATH'])
             calls.append((exe.name, args, expected))
-        with patch.dict(os.environ, {'SystemRoot': 'C:/Windows', 'QT_PLUGIN_PATH': 'untrusted', 'PATH': 'untrusted'}), patch.object(smoke_windows, 'run', side_effect=run):
+        with patch.dict(os.environ, {'SYSTEMROOT': 'C:/Windows', 'QT_PLUGIN_PATH': 'untrusted', 'PATH': 'untrusted'}), patch.object(smoke_windows, 'run', side_effect=run):
             smoke_windows.smoke(self.root)
         self.assertEqual(calls.count(('FastECU.exe', ['--help'], 0)), 4)
         self.assertEqual(calls.count(('j2534_bridge_host.exe', [], 1)), 2)
+
+    def test_clean_environment_windows_key_casing(self):
+        for key in ('SYSTEMROOT', 'SystemRoot'):
+            with self.subTest(key=key), patch.dict(os.environ, {
+                    key: 'D:/Windows', 'Path': 'untrusted',
+                    'Qt_Plugin_Path': 'untrusted', 'Qml_Import_Path': 'untrusted'}, clear=True):
+                env = smoke_windows.clean_environment()
+                self.assertEqual(env['SYSTEMROOT'], 'D:/Windows')
+                self.assertEqual(env['PATH'], os.pathsep.join(str(p) for p in
+                                 (Path('D:/Windows/System32'), Path('D:/Windows'))))
+                self.assertNotIn('QT_PLUGIN_PATH', env)
+                self.assertNotIn('QML_IMPORT_PATH', env)
+                self.assertEqual(env['QT_QPA_PLATFORM'], 'windows')
+
+    def test_missing_system_root_rejected(self):
+        with patch.dict(os.environ, {'PATH': 'untrusted'}, clear=True):
+            with self.assertRaisesRegex(RuntimeError, 'SystemRoot'):
+                smoke_windows.clean_environment()
 
     def test_missing_package_rejected(self):
         next(self.root.glob('*win32-qt5.zip')).unlink()

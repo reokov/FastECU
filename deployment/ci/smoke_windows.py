@@ -13,11 +13,14 @@ import release_assets
 
 
 def clean_environment():
-    env = os.environ.copy()
+    # Windows environment names are case-insensitive; a dict copy is not.
+    env = {key.upper(): value for key, value in os.environ.items()}
     for key in ('QT_PLUGIN_PATH', 'QT_QPA_PLATFORM_PLUGIN_PATH', 'QML2_IMPORT_PATH',
                 'QML_IMPORT_PATH', 'QTDIR'):
         env.pop(key, None)
-    root = Path(env['SystemRoot'])
+    if not env.get('SYSTEMROOT'):
+        raise RuntimeError('Windows SystemRoot is missing from the environment')
+    root = Path(env['SYSTEMROOT'])
     env['PATH'] = os.pathsep.join(str(p) for p in (root / 'System32', root))
     env['QT_QPA_PLATFORM'] = 'windows'
     return env
