@@ -143,7 +143,7 @@ class WorkflowTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / 'output'
             env = dict(os.environ, GITHUB_EVENT_NAME=event, GITHUB_REF=ref,
-                       GITHUB_REF_TYPE=ref.split('/')[1].removesuffix('s'),
+                       GITHUB_REF_TYPE={'heads': 'branch', 'tags': 'tag'}[ref.split('/')[1]],
                        GITHUB_REF_NAME=ref.split('/', 2)[2], GITHUB_OUTPUT=str(out),
                        MANUAL_MODE=mode, REQUESTED_VERSION=requested, PREPARED_SHA=prepared)
             script = RELEASE['jobs']['metadata']['steps'][-1]['run']
