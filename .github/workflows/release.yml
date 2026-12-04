@@ -2,8 +2,7 @@ name: Release builds
 
 on:
   push:
-    branches: ['ci/**']
-    tags: ['[0-9]*']
+    tags: ['[0-9]*', 'ci-test-*']
   workflow_dispatch:
 
 permissions:
@@ -25,7 +24,7 @@ jobs:
       - id: version
         run: |
           version=$(python3 deployment/release_assets.py version)
-          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "$version" ]]; then
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != ci-test-* && "$GITHUB_REF_NAME" != "$version" ]]; then
             echo "Release tag must equal software_version ($version)" >&2
             exit 1
           fi
@@ -139,7 +138,7 @@ jobs:
         run: python3 deployment/release_assets.py verify release-assets "$GITHUB_REPOSITORY"
 
   publish:
-    if: github.event_name == 'push' && github.ref_type == 'tag'
+    if: github.event_name == 'push' && github.ref_type == 'tag' && !startsWith(github.ref_name, 'ci-test-')
     needs: [metadata, verify]
     runs-on: ubuntu-24.04
     permissions:

@@ -9,7 +9,9 @@ the application and the C++17 helper.
 
 `CI` runs offline Hitachi, ECU Logger, J2534 and release packaging checks and
 builds the application and two native Qt tests against the Ubuntu Qt 5 SDK.
-It runs on PRs and pushes to master/develop with a read-only token. This is
+It runs when a PR is opened, updated or reopened, and on manual request,
+with a read-only token. Ordinary branch pushes and merges do not trigger
+standalone CI. A new PR run cancels the superseded run for that PR. This is
 not a full GUI or hardware acceptance test; the existing HEX Editor native
 suite needs separate investigation before it can become a required check.
 
@@ -41,12 +43,15 @@ OpenSSL and the x86 C++17 compiler for the bridge. The archive must contain
 MXE is not assumed to be relocatable. Record the MXE commit, host distribution,
 compiler and any additional recipes or patches alongside the SDK.
 
-The maintainer's tested versions are Qt 5.15.19 and 6.12.0. MXE commit
-`de5e25d8d0e977206157e46b6d4285e292508607` has those versions in its base
-recipes; current MXE master has Qt 6.12.1. The Qt 6 RemoteObjects recipe is
-not present in that checked source tree. We do not invent or silently skip
-this module. Obtain the actual working SDK or reproducible additional recipe
-from the maintainer. A source-only MXE clone is not sufficient.
+The maintainer reports Fedora 44, MXE commit
+`0c61d76430733c65f7ecc514a0c5aeb814c4b00a`, and 5.9 GiB in
+`~/.mxe/usr`. The two Qt base recipes at this exact commit confirm
+5.15.19 and 6.12.0. The Qt 6 RemoteObjects recipe is not present in that
+checked source tree. The existing Ubuntu 24.04 runner is not assumed to
+be ABI-compatible with a Fedora 44-built SDK. Validate a compatible SDK
+(or a matching Fedora container) and its host dependencies before enabling
+Windows releases. The Fedora container path is not yet implemented.
+A source-only MXE clone is not sufficient.
 
 Example, if the SDK has been built and tested at `/opt/fastecu-mxe`:
 
@@ -75,17 +80,22 @@ SDK is too large, split provisioning by target or use a larger isolated runner.
 ## Run and publish
 
 1. Enable Actions in the fork and configure the MXE variables above.
-2. Push a test branch under `ci/` to run the full build matrix before merging
-   the workflow. Enabling Actions does not replay earlier pushes; if no run
-   exists after enabling it, push a new commit on that test branch. On the
-   Actions tab, open the `Release builds` run and inspect the `checks` job,
-   which calls the CI workflow. Without an MXE SDK the Windows jobs fail
-   provisioning, but the Linux jobs can still be tested if `checks` passes.
-   Configure the SDK and rerun failed jobs or push again to validate the
-   complete matrix. Once the workflow is on the default branch, use
-   Actions > Release builds > Run workflow to validate a selected branch.
-   Successful validation runs upload five CI artifacts; the publish job
-   is skipped. Do not create a release tag for a trial run.
+2. Open a PR to run the CI checks; updates to an open PR run the checks
+   again. To validate the full matrix before merging, push an explicit
+   `ci-test-*` tag pointing to the candidate commit, for example:
+
+   ```sh
+   git tag ci-test-cxx17-01
+   git push origin refs/tags/ci-test-cxx17-01
+   ```
+
+   Ordinary branch pushes do not start release builds. The test tag runs
+   the full matrix, uploads artifacts using `software_version`, and never
+   publishes a release. Without an MXE SDK the Windows jobs fail provisioning;
+   the Linux jobs can still be tested if `checks` passes. Configure the
+   SDK and rerun failed jobs or push a new test tag. Once the workflow is
+   on the default branch, use Actions > Release builds > Run workflow
+   for another non-publishing validation run.
 3. Once the workflow is validated, merge the approved contribution. Update
    `software_version` in `file_actions.h` to the intended new version, review
    and commit it. Create a new tag exactly equal to that version on the

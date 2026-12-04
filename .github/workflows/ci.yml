@@ -1,14 +1,18 @@
 name: CI
 
 on:
-  push:
-    branches: [master, develop]
   pull_request:
+    types: [opened, synchronize, reopened]
   workflow_dispatch:
   workflow_call:
 
 permissions:
   contents: read
+
+# Cancel superseded PR checks; keep independent manual and release runs.
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 
 jobs:
   linux-qt5:
