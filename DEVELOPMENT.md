@@ -6,11 +6,12 @@ for reviewed contributions. Never merge `develop` back into `master`.
 
 ## Current baseline
 
-The fork is synchronized with upstream master `5b4339794d98712c49b330d5ab6eb6294c7d5ce0`,
+The fork is synchronized with upstream master `15f8b455f2143c0bac802ba55b0a3bddc59912c0`,
 including merged PRs #170 (J2534 bridge), #171 (definition resolver), #172
 (ROM workspace), #173 (checksum profiles), #174 (Data Terminal),
 #177 (unified HEX Editor and document-bound checksum/protocol selection)
-and #178 (Hitachi CAN read/write, J2534 communication and ECU Logger).
+#178 (Hitachi CAN read/write, J2534 communication and ECU Logger),
+and #179 (J2534 bridge C++11 compilation fix).
 
 All upstream source, resource and test files are retained byte-for-byte.
 The fork-only development workflow is kept in this document. The original
