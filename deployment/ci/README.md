@@ -110,3 +110,55 @@ manifest references the repository which created the release, rather than a
 hard-coded upstream URL. GitHub-hosted runner, SDK installation, full MXE,
 AppImage and Flatpak execution need a successful first real Actions run;
 local syntax and synthetic checks do not certify those environments.
+
+## Experimental Windows builds with Vcpkg
+
+`Windows Vcpkg validation` is a separate, non-publishing workflow. It does
+not replace the proven Linux jobs or the existing MXE release path yet.
+It runs for PRs that change its configuration/build script/tests, by an
+explicit `vcpkg-test-*` tag, or by manual dispatch after it is on the default
+branch. Ordinary branch pushes do not launch the matrix.
+
+| Qt | Target | Compiler | Intended runtime |
+| --- | --- | --- | --- |
+| 5.15.19 | x86 / x64 | GCC 15.2.0 MSVCRT | Windows 7 SP1 candidate |
+| 6.12.0 | x86 / x64 | GCC 15.2.0 MSVCRT | Windows 10/11 candidate |
+
+Vcpkg is pinned to `a7ec8170916d8c01ce1efc151de2b36aec45702b`.
+The MinGW archives from niXman/mingw-builds-binaries release
+`15.2.0-rt_v13-rev1` are pinned by SHA-256. Dependencies are built in
+release-only static overlay triplets with the same host and target triplet.
+Qt 5 uses `WINVER` and `_WIN32_WINNT` 0x0601; GCC is MSVCRT rather than
+UCRT. These measures do NOT prove Windows 7 compatibility, since the
+prebuilt compiler runtimes and every dependency also matter. The community
+MinGW triplets are not covered by the Vcpkg curated registry's CI.
+
+The job runs the two existing native Qt tests and checks PE architecture,
+DLL imports, `FastECU --help` with a clean PATH, and ZIP contents. Both x64
+packages include the x86 J2534 bridge helper. No private SDK, vendor DLL or
+release-publishing permission is needed. Cold dependency builds may take
+several hours and exhaust the standard runner's disk/time budget; cached
+Vcpkg binary packages reduce subsequent rebuilds. No untested configuration
+is advertised as a supported release.
+
+To validate the exact candidate before merge:
+
+```sh
+git tag vcpkg-test-01
+git push origin refs/tags/vcpkg-test-01
+```
+
+Download the `vcpkg-qt5-win32`, `vcpkg-qt5-win64`, `vcpkg-qt6-win32`,
+and `vcpkg-qt6-win64` artifacts from the run. The nested ZIP layout is the
+same as the MXE portable packages. The first real workflow run and all four
+builds must pass before changing `release.yml` to use Vcpkg.
+
+Windows 7 acceptance is separate: on a clean Windows 7 SP1 x86 VM run the
+Qt 5 x86 package, and on a clean Windows 7 SP1 x64 VM run both Qt 5 packages.
+Extract the ZIP, run `FastECU.exe --help` in a command prompt, start the GUI,
+open Settings, HEX Editor and ECU Logger (do not connect or write an ECU),
+close normally and restart. For x64, run the bundled x86 helper without
+arguments (expected usage message and exit code 1). Record Windows build,
+installed updates, package SHA-256 and any loader/runtime error. Test J2534
+with a known read-only bench separately; no hardware claim is made from
+these smoke tests. Windows-hosted GitHub runners are not Windows 7 VMs.

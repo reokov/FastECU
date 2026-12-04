@@ -30,8 +30,20 @@ win32 {
                serial_port/j2534_bridge/pe_bitness.h
 }
 
+# Explicit opt-in for the native static Vcpkg/MinGW SDK.
+win32:contains(CONFIG, fastecu_vcpkg) {
+    !win32-g++:error("Vcpkg build requires MinGW")
+    !static:error("Vcpkg build requires static Qt")
+    isEmpty(FASTECU_VCPKG_PREFIX):error("Missing FASTECU_VCPKG_PREFIX")
+    !exists($$FASTECU_VCPKG_PREFIX/lib/libcrypto.a):error("Missing static Vcpkg OpenSSL")
+    INCLUDEPATH += $$quote($$FASTECU_VCPKG_PREFIX/include)
+    LIBS += $$quote($$FASTECU_VCPKG_PREFIX/lib/libcrypto.a) \
+            -lws2_32 -lcrypt32 -luser32 -ladvapi32 -lbcrypt -lsecur32 -lgdi32 -lopengl32 -lsetupapi
+    equals(QT_MAJOR_VERSION, 5):DEFINES += WINVER=0x0601 _WIN32_WINNT=0x0601
+}
+
 #Windows x32 specific
-win32:contains(QT_ARCH, i386):{
+win32:!contains(CONFIG, fastecu_vcpkg):contains(QT_ARCH, i386):{
     #LIBS += -LC:\Qt\5.9.9\mingw53_32\lib\libQt5OpenGL.a -lopengl32 -lsetupapi
     message(Building x32)
     contains(QMAKE_HOST.os, Windows) {
@@ -51,7 +63,7 @@ win32:contains(QT_ARCH, i386):{
 }
 
 #Windows x64 specific
-win32:contains(QT_ARCH, x86_64):{
+win32:!contains(CONFIG, fastecu_vcpkg):contains(QT_ARCH, x86_64):{
     message(Building x64)
     contains(QMAKE_HOST.os, Windows) {
         INCLUDEPATH +=  $$[QT_INSTALL_PREFIX]/../../Tools/OpenSSLv3/Win_x64/include \

@@ -1,0 +1,80 @@
+name: Windows Vcpkg validation
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - '.github/workflows/windows-vcpkg.yml'
+      - 'deployment/ci/build_windows_vcpkg.py'
+      - 'tests/test_windows_vcpkg.py'
+  push:
+    tags: ['vcpkg-test-*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vcpkg-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    name: Qt ${{ matrix.qt }} / Windows x${{ matrix.arch }}
+    runs-on: windows-2025
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        qt: ['5', '6']
+        arch: ['32', '64']
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - name: Prepare short work path and check build configuration
+        shell: pwsh
+        run: |
+          $work = Join-Path ([System.IO.Path]::GetPathRoot($env:RUNNER_TEMP)) "fv"
+          "FASTECU_VCPKG_WORK=$work" >> $env:GITHUB_ENV
+          $cache = Join-Path $env:RUNNER_TEMP "fastecu-vcpkg-cache"
+          "VCPKG_CACHE_DIR=$cache" >> $env:GITHUB_ENV
+          New-Item -ItemType Directory -Force $cache | Out-Null
+          python tests/test_windows_vcpkg.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+        id: cache
+        continue-on-error: true
+        with:
+          path: ${{ env.VCPKG_CACHE_DIR }}
+          key: windows-vcpkg-qt${{ matrix.qt }}-win${{ matrix.arch }}-${{ hashFiles('deployment/ci/build_windows_vcpkg.py') }}
+          restore-keys: windows-vcpkg-qt${{ matrix.qt }}-win${{ matrix.arch }}-
+      - name: Install pinned dependencies, build and test FastECU
+        shell: pwsh
+        run: |
+          python deployment/ci/build_windows_vcpkg.py --qt '${{ matrix.qt }}' --arch '${{ matrix.arch }}' --work-root "$env:FASTECU_VCPKG_WORK" --cache "$env:VCPKG_CACHE_DIR" --output "$env:GITHUB_WORKSPACE/deployment/dist/vcpkg"
+          exit $LASTEXITCODE
+      - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+        if: ${{ always() && !cancelled() && steps.cache.outputs.cache-primary-key != '' && steps.cache.outputs.cache-hit != 'true' }}
+        continue-on-error: true
+        with:
+          path: ${{ env.VCPKG_CACHE_DIR }}
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: vcpkg-qt${{ matrix.qt }}-win${{ matrix.arch }}
+          path: |
+            deployment/dist/vcpkg/*.zip
+            deployment/dist/vcpkg/pe-imports.txt
+          if-no-files-found: error
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: failure()
+        with:
+          name: vcpkg-logs-qt${{ matrix.qt }}-win${{ matrix.arch }}
+          path: |
+            ${{ env.FASTECU_VCPKG_WORK }}/v/buildtrees/**/*.log
+            deployment/dist/vcpkg/pe-imports.txt
+          if-no-files-found: warn
