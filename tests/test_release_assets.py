@@ -54,10 +54,13 @@ class ReleaseAssetsTest(unittest.TestCase):
         (self.bundle / 'FastECU.exe').write_bytes(pe('64'))
         (self.bundle / 'LICENSE').write_text('fixture license')
         (self.bundle / 'j2534_bridge/j2534_bridge_host.exe').write_bytes(pe('32'))
-        for arch in ('32', '64'):
-            path = assets.package_windows(self.dist, VERSION, arch, self.license)
-            path = path.rename(self.out / path.name)
-            shutil.copyfile(path, path.with_name(path.name.replace("-qt6.zip", "-qt5.zip")))
+        # Exercise the actual packager for each Qt version rather than renaming Qt 6 ZIPs.
+        shutil.copyfile(self.dist / (STEM + 'win32-qt6.exe'), self.dist / (STEM + 'win32-qt5.exe'))
+        shutil.copytree(self.bundle, self.dist / (STEM + 'win64-qt5-j2534'))
+        for qt in ('5', '6'):
+            for arch in ('32', '64'):
+                path = assets.package_windows(self.dist, VERSION, arch, self.license, qt)
+                path.rename(self.out / path.name)
         (self.out / (STEM + 'linux-x86_64.AppImage')).write_bytes(appimage(62))
         (self.out / (STEM + 'linux-aarch64.AppImage')).write_bytes(appimage(183))
         self.flatpak(REPO, VERSION)
@@ -88,6 +91,10 @@ class ReleaseAssetsTest(unittest.TestCase):
             archive.writestr('LICENSE', 'fixture license')
         with self.assertRaises(ValueError):
             assets.verify_release(self.out, VERSION, REPO)
+
+    def test_qt_argument_validation(self):
+        with self.assertRaises(ValueError):
+            assets.package_windows(self.dist, VERSION, '32', self.license, '7')
 
     def test_extra_asset(self):
         (self.out / 'extra').touch()

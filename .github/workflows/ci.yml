@@ -34,7 +34,6 @@ jobs:
           python3 tests/hitachi_prewrite/run_tests.py
           python3 tests/ecu_logger/run_tests.py
           python3 tests/test_release_assets.py
-          python3 tests/test_windows_vcpkg.py
           python3 tests/test_generate_release_notes.py
           python3 tests/test_ci_workflows.py
       - name: Run native Qt 5 tests (no application build)

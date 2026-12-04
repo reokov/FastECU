@@ -58,8 +58,10 @@ def verify_windows(path, arch):
                 check_pe(helper, '32')
 
 
-def package_windows(dist, release_version, arch, license_file):
-    base = dist / f'FastECU-{release_version}-win{arch}-qt6'
+def package_windows(dist, release_version, arch, license_file, qt='6'):
+    if qt not in ('5', '6'):
+        raise ValueError('Expected Qt 5 or Qt 6')
+    base = dist / f'FastECU-{release_version}-win{arch}-qt{qt}'
     bundle = base.with_name(base.name + '-j2534')
     files = {'FastECU.exe': Path(str(base) + '.exe'),
              'LICENSE': license_file}
@@ -118,6 +120,7 @@ def main():
     commands.add_parser('version')
     win = commands.add_parser('windows')
     win.add_argument('arch', choices=('32', '64'))
+    win.add_argument('--qt', choices=('5', '6'), default='6')
     verify = commands.add_parser('verify')
     verify.add_argument('directory', type=Path)
     verify.add_argument('repository')
@@ -126,7 +129,7 @@ def main():
     if args.command == 'version':
         print(v)
     elif args.command == 'windows':
-        print(package_windows(ROOT / 'deployment/dist', v, args.arch, ROOT / 'LICENSE'))
+        print(package_windows(ROOT / 'deployment/dist', v, args.arch, ROOT / 'LICENSE', args.qt))
     else:
         if not re.fullmatch(r'[A-Za-z0-9_-]+/[A-Za-z0-9_.-]+', args.repository):
             parser.error('Expected owner/repo')
