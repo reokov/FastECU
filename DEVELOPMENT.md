@@ -6,14 +6,14 @@ for reviewed contributions. Never merge `develop` back into `master`.
 
 ## Current baseline
 
-The `develop` baseline incorporates upstream master `77d7b314e44ce388960b5048c9e843f487dacf2b`,
+The `develop` baseline incorporates upstream master `2b7830156de3ada116583f83a5ecee87c9a06c5c`,
 including merged PRs #170 (J2534 bridge), #171 (definition resolver), #172
 (ROM workspace), #173 (checksum profiles), #174 (Data Terminal),
 #177 (unified HEX Editor and document-bound checksum/protocol selection),
 #178 (Hitachi CAN read/write, J2534 communication and ECU Logger),
-#179 (J2534 bridge C++11 compilation fix), and #181 (CI/CD and automated
-cross-platform draft releases), plus the upstream Melco CVT updates and
-C++17 baseline.
+#179 (J2534 bridge C++11 compilation fix), #181 (CI/CD and automated
+cross-platform draft releases), and #182 (download and platform compatibility
+notes), plus the upstream Melco CVT updates and C++17 baseline.
 
 All upstream source, resource and test files are retained byte-for-byte.
 The fork-only development workflow is kept in this document. The original
